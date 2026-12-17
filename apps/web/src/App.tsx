@@ -2,10 +2,14 @@ import { Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { BankDetailPage } from './pages/BankDetailPage';
 import { EditorPage } from './pages/EditorPage';
+import { ExamPage } from './pages/ExamPage';
+import { ExamReportPage } from './pages/ExamReportPage';
 import { HomePage } from './pages/HomePage';
 import { SearchPage } from './pages/SearchPage';
 import { SingleQuestionPage } from './pages/SingleQuestionPage';
+import { StatsPage } from './pages/StatsPage';
 import { StudyPage } from './pages/StudyPage';
+import { WrongbookPage } from './pages/WrongbookPage';
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -23,6 +27,10 @@ export function App() {
         <Route path="/banks/:id" element={<BankDetailPage />} />
         <Route path="/banks/:id/editor" element={<EditorPage />} />
         <Route path="/study/:bankId/:mode" element={<StudyPage />} />
+        <Route path="/exam/:runId" element={<ExamPage />} />
+        <Route path="/exam-report/:runId" element={<ExamReportPage />} />
+        <Route path="/wrongbook" element={<WrongbookPage />} />
+        <Route path="/stats" element={<StatsPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/questions/:id" element={<SingleQuestionPage />} />
         <Route path="*" element={<Placeholder title="页面构建中" />} />
