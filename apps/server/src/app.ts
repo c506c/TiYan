@@ -5,10 +5,17 @@ import type { AppConfig } from './config.js';
 import type { AppDb } from './db/database.js';
 import { authContextMiddleware, type AppVariables } from './middleware/auth-context.js';
 import { BankRepo } from './repos/bank-repo.js';
+import { ExamRepo } from './repos/exam-repo.js';
 import { QuestionRepo } from './repos/question-repo.js';
+import { StatsRepo } from './repos/stats-repo.js';
+import { StudyRepo } from './repos/study-repo.js';
 import { createBankRoutes } from './routes/banks.js';
+import { createExamRoutes } from './routes/exams.js';
 import { createImageRoutes } from './routes/images.js';
 import { createQuestionRoutes } from './routes/questions.js';
+import { createStatsRoutes } from './routes/stats.js';
+import { createStudyRoutes } from './routes/study.js';
+import { createWrongbookRoutes } from './routes/wrongbook.js';
 
 export interface AppDeps {
   db: AppDb;
@@ -36,12 +43,19 @@ export function createApp(deps: AppDeps) {
 
   const questionRepo = new QuestionRepo(deps.db);
   const bankRepo = new BankRepo(deps.db, questionRepo);
+  const studyRepo = new StudyRepo(deps.db, bankRepo, questionRepo);
+  const examRepo = new ExamRepo(deps.db, bankRepo, questionRepo, studyRepo);
+  const statsRepo = new StatsRepo(deps.db);
 
   app.get('/api/health', (c) => c.json({ ok: true, name: 'TiYan' }));
 
   app.route('/api/banks', createBankRoutes({ bankRepo, questionRepo, config: deps.config }));
   app.route('/api/questions', createQuestionRoutes({ questionRepo, config: deps.config }));
   app.route('/api/images', createImageRoutes({ config: deps.config }));
+  app.route('/api/study', createStudyRoutes({ studyRepo }));
+  app.route('/api/exams', createExamRoutes({ examRepo }));
+  app.route('/api/wrongbook', createWrongbookRoutes({ studyRepo }));
+  app.route('/api/stats', createStatsRoutes({ statsRepo }));
 
   app.get('/api/search', (c) => {
     const q = c.req.query('q') ?? '';
