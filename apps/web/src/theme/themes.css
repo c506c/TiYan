@@ -1,0 +1,572 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+/* ==========================================================================
+   题砚 (TiYan) — 「书案 6 境」 Editorial Design Token System
+   ========================================================================== */
+
+:root {
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Default: Warm Paper Light (暖纸赤陶) */
+  --bg-canvas: #F7F4EC;
+  --bg-surface: #FFFDF8;
+  --bg-sunken: #EFEAE0;
+  --bg-glass: rgba(255, 253, 248, 0.86);
+  --text-ink: #1C1B19;
+  --text-soft: #5A5449;
+  --text-faint: #8C8577;
+  --accent: #D97757;
+  --accent-deep: #B85C3C;
+  --accent-soft: #F6DBD0;
+  --accent-ink: #FFFFFF;
+  --ok: #3F6B4A;
+  --ok-soft: #DCE6DA;
+  --err: #B53333;
+  --err-soft: #F4DCD7;
+  --warn: #C97A10;
+  --warn-soft: #F8E8CC;
+  --line: #EAE4D7;
+  --line-strong: #D9D1C0;
+  --radius-card: 14px;
+  --radius-btn: 10px;
+  --radius-pill: 999px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 12px rgba(45, 36, 22, 0.05), 0 1px 2px rgba(45, 36, 22, 0.04);
+  --shadow-float: 0 14px 36px rgba(45, 36, 22, 0.12);
+  --heading-font: var(--font-serif);
+  --grain-opacity: 0.032;
+}
+
+/* Warm Paper Dark (橄榄柔光夜读) */
+[data-theme="warm_paper"][data-mode="dark"] {
+  --bg-canvas: #17170F;
+  --bg-surface: #1F1F1A;
+  --bg-sunken: #282820;
+  --bg-glass: rgba(31, 31, 26, 0.88);
+  --text-ink: #EAE6DA;
+  --text-soft: #B2AC9E;
+  --text-faint: #868072;
+  --accent: #E08262;
+  --accent-deep: #F2A388;
+  --accent-soft: #43281F;
+  --accent-ink: #161412;
+  --ok: #8FB894;
+  --ok-soft: #223426;
+  --err: #E08573;
+  --err-soft: #47231C;
+  --warn: #E2A84B;
+  --warn-soft: #3D2E16;
+  --line: #2F2F29;
+  --line-strong: #3E3E35;
+  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.3);
+  --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --grain-opacity: 0.025;
+}
+
+/* 2. E-Ink Light (极简水墨) */
+[data-theme="e_ink"][data-mode="light"] {
+  --bg-canvas: #FCFCFA;
+  --bg-surface: #FFFFFF;
+  --bg-sunken: #F1F1EE;
+  --bg-glass: rgba(255, 255, 255, 0.96);
+  --text-ink: #111111;
+  --text-soft: #444444;
+  --text-faint: #767676;
+  --accent: #141414;
+  --accent-deep: #000000;
+  --accent-soft: #E8E8E4;
+  --accent-ink: #FFFFFF;
+  --ok: #255C3B;
+  --ok-soft: #E2EFE7;
+  --err: #9E2A2B;
+  --err-soft: #F5E0E0;
+  --warn: #8A5A00;
+  --warn-soft: #F5ECDA;
+  --line: #222222;
+  --line-strong: #000000;
+  --radius-card: 4px;
+  --radius-btn: 4px;
+  --border-w: 1.5px;
+  --shadow-card: none;
+  --shadow-float: 4px 4px 0px #111111;
+  --heading-font: var(--font-serif);
+  --grain-opacity: 0;
+}
+
+[data-theme="e_ink"][data-mode="dark"] {
+  --bg-canvas: #0D0D0D;
+  --bg-surface: #151515;
+  --bg-sunken: #202020;
+  --bg-glass: rgba(21, 21, 21, 0.96);
+  --text-ink: #F2F2EE;
+  --text-soft: #B5B5B0;
+  --text-faint: #7E7E79;
+  --accent: #F2F2EE;
+  --accent-deep: #FFFFFF;
+  --accent-soft: #2A2A28;
+  --accent-ink: #0D0D0D;
+  --ok: #7BC296;
+  --ok-soft: #1B3325;
+  --err: #EA8585;
+  --err-soft: #3D1C1C;
+  --warn: #E2B459;
+  --warn-soft: #362912;
+  --line: #3C3C3A;
+  --line-strong: #6A6A66;
+  --radius-card: 4px;
+  --radius-btn: 4px;
+  --border-w: 1.5px;
+  --shadow-card: none;
+  --shadow-float: 4px 4px 0px #555555;
+  --heading-font: var(--font-serif);
+  --grain-opacity: 0;
+}
+
+/* 3. Swiss Grid (瑞士包豪斯) */
+[data-theme="swiss_grid"][data-mode="light"] {
+  --bg-canvas: #F3F2EC;
+  --bg-surface: #FFFFFF;
+  --bg-sunken: #E8E6DF;
+  --bg-glass: rgba(255, 255, 255, 0.94);
+  --text-ink: #121316;
+  --text-soft: #43464E;
+  --text-faint: #767A85;
+  --accent: #D63324;
+  --accent-deep: #AC2014;
+  --accent-soft: #FCE1DF;
+  --accent-ink: #FFFFFF;
+  --ok: #1B6B46;
+  --ok-soft: #D9F0E4;
+  --err: #C4251A;
+  --err-soft: #FADDD9;
+  --warn: #C58A00;
+  --warn-soft: #FCF0CC;
+  --line: #1E2026;
+  --line-strong: #121316;
+  --radius-card: 2px;
+  --radius-btn: 2px;
+  --radius-pill: 2px;
+  --border-w: 2px;
+  --shadow-card: 3px 3px 0px rgba(18, 19, 22, 0.9);
+  --shadow-float: 6px 6px 0px rgba(18, 19, 22, 0.95);
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+[data-theme="swiss_grid"][data-mode="dark"] {
+  --bg-canvas: #121418;
+  --bg-surface: #1A1D24;
+  --bg-sunken: #242933;
+  --bg-glass: rgba(26, 29, 36, 0.95);
+  --text-ink: #F2F4F8;
+  --text-soft: #B2B8C6;
+  --text-faint: #7E8596;
+  --accent: #F05242;
+  --accent-deep: #FF7366;
+  --accent-soft: #471E1A;
+  --accent-ink: #FFFFFF;
+  --ok: #4DC48A;
+  --ok-soft: #173828;
+  --err: #F56E64;
+  --err-soft: #451C19;
+  --warn: #E8B838;
+  --warn-soft: #3D3011;
+  --line: #3C4352;
+  --line-strong: #67728A;
+  --radius-card: 2px;
+  --radius-btn: 2px;
+  --radius-pill: 2px;
+  --border-w: 2px;
+  --shadow-card: 3px 3px 0px #000000;
+  --shadow-float: 6px 6px 0px #000000;
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+/* 4. Classic Clean (极简原生) */
+[data-theme="classic_clean"][data-mode="light"] {
+  --bg-canvas: #F4F6F8;
+  --bg-surface: #FFFFFF;
+  --bg-sunken: #EBF0F4;
+  --bg-glass: rgba(255, 255, 255, 0.85);
+  --text-ink: #111827;
+  --text-soft: #4B5563;
+  --text-faint: #8791A0;
+  --accent: #3B5CCC;
+  --accent-deep: #2B45A3;
+  --accent-soft: #E3EAFC;
+  --accent-ink: #FFFFFF;
+  --ok: #1F7A54;
+  --ok-soft: #DAF2E7;
+  --err: #CC3333;
+  --err-soft: #FBE2E2;
+  --warn: #C27803;
+  --warn-soft: #FEF0D7;
+  --line: #E5E9F0;
+  --line-strong: #CFD7E3;
+  --radius-card: 16px;
+  --radius-btn: 11px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 18px 40px rgba(15, 23, 42, 0.12);
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+[data-theme="classic_clean"][data-mode="dark"] {
+  --bg-canvas: #101318;
+  --bg-surface: #181C23;
+  --bg-sunken: #212731;
+  --bg-glass: rgba(24, 28, 35, 0.88);
+  --text-ink: #F1F5F9;
+  --text-soft: #A9B4C4;
+  --text-faint: #788497;
+  --accent: #7091FF;
+  --accent-deep: #96B0FF;
+  --accent-soft: #1E2B4D;
+  --accent-ink: #0F131C;
+  --ok: #54C494;
+  --ok-soft: #17362A;
+  --err: #F07575;
+  --err-soft: #3E1D1D;
+  --warn: #E8AC46;
+  --warn-soft: #3B2B11;
+  --line: #272E3A;
+  --line-strong: #394254;
+  --radius-card: 16px;
+  --radius-btn: 11px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 18px 44px rgba(0, 0, 0, 0.5);
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+/* 5. Oxford Study (复古书房) */
+[data-theme="oxford_study"][data-mode="light"] {
+  --bg-canvas: #F2EDE3;
+  --bg-surface: #FCF9F1;
+  --bg-sunken: #E7E0D2;
+  --bg-glass: rgba(252, 249, 241, 0.9);
+  --text-ink: #1B241E;
+  --text-soft: #4B574F;
+  --text-faint: #7A857E;
+  --accent: #1E4D3B;
+  --accent-deep: #14382A;
+  --accent-soft: #D6E8DF;
+  --accent-ink: #FCF9F1;
+  --ok: #2B6B46;
+  --ok-soft: #D7EBD9;
+  --err: #9C342B;
+  --err-soft: #F2DBD8;
+  --warn: #B37E20;
+  --warn-soft: #F5E8CA;
+  --line: #DFD7C6;
+  --line-strong: #C9BFA9;
+  --radius-card: 12px;
+  --radius-btn: 8px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 12px rgba(27, 36, 30, 0.06);
+  --shadow-float: 0 16px 36px rgba(27, 36, 30, 0.14);
+  --heading-font: var(--font-serif);
+  --grain-opacity: 0.036;
+}
+
+[data-theme="oxford_study"][data-mode="dark"] {
+  --bg-canvas: #111915;
+  --bg-surface: #18231E;
+  --bg-sunken: #213029;
+  --bg-glass: rgba(24, 35, 30, 0.9);
+  --text-ink: #ECE7DA;
+  --text-soft: #B2BCB5;
+  --text-faint: #7E8B83;
+  --accent: #5EB18E;
+  --accent-deep: #85CAAE;
+  --accent-soft: #1E3A2F;
+  --accent-ink: #0F1713;
+  --ok: #79C797;
+  --ok-soft: #1D3B2A;
+  --err: #DE7A70;
+  --err-soft: #421F1B;
+  --warn: #DFAB4E;
+  --warn-soft: #3D2F15;
+  --line: #273730;
+  --line-strong: #374D43;
+  --radius-card: 12px;
+  --radius-btn: 8px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.34);
+  --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.52);
+  --heading-font: var(--font-serif);
+  --grain-opacity: 0.025;
+}
+
+/* 6. Nordic Slate (北欧极夜) */
+[data-theme="nordic_slate"][data-mode="light"] {
+  --bg-canvas: #EDF1F6;
+  --bg-surface: #FAFBFD;
+  --bg-sunken: #E1E7F0;
+  --bg-glass: rgba(250, 251, 253, 0.88);
+  --text-ink: #162130;
+  --text-soft: #48596E;
+  --text-faint: #7D8FA4;
+  --accent: #2C5E8A;
+  --accent-deep: #1E4466;
+  --accent-soft: #D9E8F5;
+  --accent-ink: #FFFFFF;
+  --ok: #297362;
+  --ok-soft: #D6EFE9;
+  --err: #B8424A;
+  --err-soft: #F4DCE0;
+  --warn: #B87B1E;
+  --warn-soft: #F6E9CE;
+  --line: #D8E0EA;
+  --line-strong: #BECAD9;
+  --radius-card: 12px;
+  --radius-btn: 9px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 10px rgba(22, 33, 48, 0.05);
+  --shadow-float: 0 16px 36px rgba(22, 33, 48, 0.14);
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+[data-theme="nordic_slate"][data-mode="dark"] {
+  --bg-canvas: #0E1621;
+  --bg-surface: #152030;
+  --bg-sunken: #1D2B40;
+  --bg-glass: rgba(21, 32, 48, 0.9);
+  --text-ink: #E6EDF6;
+  --text-soft: #A3B5CA;
+  --text-faint: #6F849C;
+  --accent: #6EB0EB;
+  --accent-deep: #96C8F4;
+  --accent-soft: #1B334D;
+  --accent-ink: #0C1520;
+  --ok: #5CC4AB;
+  --ok-soft: #163630;
+  --err: #E67E85;
+  --err-soft: #421E23;
+  --warn: #E2AE55;
+  --warn-soft: #3D2E15;
+  --line: #24344A;
+  --line-strong: #354A67;
+  --radius-card: 12px;
+  --radius-btn: 9px;
+  --border-w: 1px;
+  --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.35);
+  --shadow-float: 0 18px 44px rgba(0, 0, 0, 0.55);
+  --heading-font: var(--font-sans);
+  --grain-opacity: 0;
+}
+
+/* ==========================================================================
+   Base Editorial Styling & Tactile Paper Grain
+   ========================================================================== */
+
+html, body {
+  background-color: var(--bg-canvas);
+  color: var(--text-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  line-height: 1.65;
+  line-break: strict;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Subtle paper fiber grain overlay on paper-inspired themes */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+  min-height: 100vh;
+}
+
+.tiyan-heading {
+  font-family: var(--heading-font);
+  letter-spacing: -0.01em;
+}
+
+.tiyan-card {
+  background-color: var(--bg-surface);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.tiyan-sunken {
+  background-color: var(--bg-sunken);
+  border-radius: var(--radius-btn);
+}
+
+.tiyan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: var(--radius-btn);
+  font-weight: 500;
+  transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  cursor: pointer;
+}
+.tiyan-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.tiyan-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.tiyan-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: var(--border-w) solid transparent;
+}
+.tiyan-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-deep);
+}
+
+.tiyan-btn-ghost {
+  background-color: transparent;
+  color: var(--text-ink);
+  border: var(--border-w) solid var(--line-strong);
+}
+.tiyan-btn-ghost:hover:not(:disabled) {
+  background-color: var(--bg-sunken);
+}
+
+.tiyan-input {
+  background-color: var(--bg-surface);
+  color: var(--text-ink);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-btn);
+  padding: 0.5rem 0.75rem;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.tiyan-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Signature ink-seal stamp animation */
+@keyframes tiyan-stamp {
+  0% { opacity: 0; transform: scale(1.32) rotate(-8deg); }
+  65% { opacity: 1; transform: scale(0.96) rotate(-3deg); }
+  100% { opacity: 1; transform: scale(1) rotate(-4deg); }
+}
+
+.tiyan-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-serif);
+  font-weight: 700;
+  border-width: 1.5px;
+  border-style: solid;
+  border-radius: 6px;
+  padding: 0.12rem 0.5rem;
+  animation: tiyan-stamp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tiyan-slice-out {
+  0% { opacity: 1; transform: translateX(0) rotate(0deg); }
+  100% { opacity: 0; transform: translateX(48px) rotate(2deg); }
+}
+
+.tiyan-slice-out {
+  animation: tiyan-slice-out 240ms ease forwards;
+}
+
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* RichText Markdown + KaTeX polish */
+.tiyan-prose {
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+.tiyan-prose p {
+  margin-bottom: 0.65em;
+}
+.tiyan-prose p:last-child {
+  margin-bottom: 0;
+}
+.tiyan-prose ul, .tiyan-prose ol {
+  padding-left: 1.35rem;
+  margin-bottom: 0.65em;
+}
+.tiyan-prose ul { list-style-type: disc; }
+.tiyan-prose ol { list-style-type: decimal; }
+.tiyan-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background-color: var(--bg-sunken);
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
+}
+.tiyan-prose pre {
+  background-color: var(--bg-sunken);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-btn);
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  margin: 0.65em 0;
+}
+.tiyan-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+.tiyan-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.92em;
+}
+.tiyan-prose th, .tiyan-prose td {
+  border: 1px solid var(--line-strong);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+.tiyan-prose th {
+  background-color: var(--bg-sunken);
+  font-weight: 600;
+}
+.tiyan-prose blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.85rem;
+  color: var(--text-soft);
+  margin: 0.6em 0;
+}
+.tiyan-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+}
+
+/* Book-spine subtle 3D tilt on bookshelf cards */
+.tiyan-book-card {
+  position: relative;
+  overflow: hidden;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease;
+}
+.tiyan-book-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--line-strong);
+}
