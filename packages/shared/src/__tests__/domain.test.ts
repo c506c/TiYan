@@ -167,6 +167,80 @@ D. 仅有环状DNA
     expect(parsed[2].answer).toBe('A');
   });
 
+  it('extracts inline bracketed answers (D)/(ABCD) from stems, masks them, skips standalone page footers, and splits single-space inline options', () => {
+    const raw = `
+[[PG:1]]
+2026 年春季学期《毛泽东思想和中国特色社会主义理论体系概论》期末考试参考题库
+一、单选题
+1、贯穿于《毛泽东思想和中国特色社会主义理论体系概论》（2023 年版）教材的主
+线是（D）
+A.马克思列宁主义
+B.马克思主义中国化
+C.马克思主义
+D.马克思主义中国化时代化
+1
+[[PG:2]]
+14、我们坚持（A）理念，尊重台湾现有的社会制度和生活方式。
+A.两岸一家亲
+B.两岸一家人
+2
+[[PG:83]]
+292、中央红军长征途中，跳出敌人包围圈的行动是（B）。
+A.四渡赤水 B.巧渡金沙江 C.强渡大渡河 D.飞夺泸定桥
+二、多选题
+1、党的监督体系包括（ABCD）。
+A.党内监督
+B.群众监督
+C.舆论监督
+D.民主党派和无党派人士监督
+83
+[[PG:135]]
+177、准确把握马克思主义中国化时代化的科学内涵，要做到（BD）与（CD）相统
+一。
+A.学习与研究马克思主义
+B.坚持马克思主义
+C.发展马克思主义
+D.运用马克思主义
+135
+`;
+    const parsed = parseOfflineText(raw);
+    expect(parsed).toHaveLength(5);
+
+    // Q1: preserves （2023 年版）, extracts D, masks （D） -> （ ）, ignores page footer "1"
+    expect(parsed[0].type).toBe('SINGLE');
+    expect(parsed[0].answer).toBe('D');
+    expect(parsed[0].stem).toContain('（2023 年版）');
+    expect(parsed[0].stem).not.toContain('（D）');
+    expect(parsed[0].options[3].text).toBe('马克思主义中国化时代化');
+
+    // Q14: mid-sentence inline answer （A） extracted and masked
+    expect(parsed[1].answer).toBe('A');
+    expect(parsed[1].stem).not.toContain('（A）');
+    expect(parsed[1].options[1].text).toBe('两岸一家人');
+
+    // Q292: single-space inline options split cleanly into 4 options
+    expect(parsed[2].answer).toBe('B');
+    expect(parsed[2].options).toHaveLength(4);
+    expect(parsed[2].options.map((o) => o.text)).toEqual([
+      '四渡赤水',
+      '巧渡金沙江',
+      '强渡大渡河',
+      '飞夺泸定桥',
+    ]);
+
+    // Multi Q1: （ABCD） extracted and masked
+    expect(parsed[3].type).toBe('MULTIPLE');
+    expect(parsed[3].answer).toBe('ABCD');
+    expect(parsed[3].stem).not.toContain('（ABCD）');
+    expect(parsed[3].options[3].text).toBe('民主党派和无党派人士监督');
+
+    // Multi Q177: dual brackets （BD）与（CD） merged to BCD and masked
+    expect(parsed[4].type).toBe('MULTIPLE');
+    expect(parsed[4].answer).toBe('BCD');
+    expect(parsed[4].stem).not.toContain('（BD）');
+    expect(parsed[4].stem).not.toContain('（CD）');
+  });
+
   it('deduplicates repeated option letters and remaps answer cleanly', () => {
     const res = normalizeOptions(
       [

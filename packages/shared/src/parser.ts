@@ -160,6 +160,21 @@ export function planChunks(
   return chunks;
 }
 
+function joinWrappedLine(prev: string, next: string): string {
+  const a = prev.trimEnd();
+  const b = next.trimStart();
+  if (!a) return b;
+  if (!b) return a;
+  // Avoid spurious spaces when CJK text wraps mid-sentence in PDFs
+  const lastChar = a[a.length - 1];
+  const firstChar = b[0];
+  const isCjk = (ch: string) => /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch);
+  if (isCjk(lastChar) || isCjk(firstChar)) {
+    return a + b;
+  }
+  return `${a} ${b}`;
+}
+
 export function parseOfflineText(rawText: string): ParsedQuestion[] {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const results: ParsedQuestion[] = [];
@@ -176,6 +191,29 @@ export function parseOfflineText(rawText: string): ParsedQuestion[] {
     if (!current) return;
     current.stem = current.stem.trim();
     if (current.stem) {
+      // Extract inline bracketed choice answers like `（D）` or `（ABCD）` from stem and mask them
+      if (
+        !current.answer &&
+        (current.type === 'SINGLE' || current.type === 'MULTIPLE' || current.options.length >= 2)
+      ) {
+        const inlineAnsMatches = [...current.stem.matchAll(/[（(]\s*([A-Fa-f]{1,6})\s*[)）]/g)];
+        if (inlineAnsMatches.length > 0) {
+          const letters = [
+            ...new Set(
+              inlineAnsMatches
+                .flatMap((m) => m[1].toUpperCase().split(''))
+                .filter((ch) => /^[A-F]$/.test(ch)),
+            ),
+          ]
+            .sort()
+            .join('');
+          if (letters) {
+            current.answer = letters;
+            current.stem = current.stem.replace(/[（(]\s*[A-Fa-f]{1,6}\s*[)）]/g, '（  ）');
+          }
+        }
+      }
+
       const normOpt = normalizeOptions(current.options, current.answer);
       current.options = normOpt.options;
       current.answer = normOpt.answer;
@@ -209,6 +247,11 @@ export function parseOfflineText(rawText: string): ParsedQuestion[] {
       line = line.replace(/\[\[PG:\d+\]\]/g, '').trim();
     }
     if (!line) continue;
+
+    // Skip standalone PDF page-footer numbers (e.g. "1", "2", ..., "146")
+    if (!inAnswerSheet && !readingAnalysis && /^\d{1,4}$/.test(line)) {
+      continue;
+    }
 
     if (isChapterHeading(line)) {
       flush();
@@ -257,11 +300,14 @@ export function parseOfflineText(rawText: string): ParsedQuestion[] {
       continue;
     }
 
-    // Option line: A. xxx  (or multiple inline options A. xx B. yy)
+    // Option line: A. xxx  (supports both multi-space and single-space inline options like "A.xx B.yy C.zz D.ww")
     const optStart = line.match(/^([A-Ha-h])[.、．)）]\s*(.+)$/);
     if (optStart && current && !readingAnalysis) {
-      // Split possible inline options like "A. foo   B. bar"
-      const inlineMatches = [...line.matchAll(/(?:^|\s{2,})([A-Ha-h])[.、．)）]\s*([^\n]+?)(?=(?:\s{2,}[A-Ha-h][.、．)）])|$)/g)];
+      const inlineMatches = [
+        ...line.matchAll(
+          /(?:^|\s+)([A-Ha-h])[.、．)）]\s*([^\n]+?)(?=(?:\s+[A-Ha-h][.、．)）])|$)/g,
+        ),
+      ];
       if (inlineMatches.length > 1) {
         for (const m of inlineMatches) {
           current.options.push({ key: m[1].toUpperCase(), text: m[2].trim() });
@@ -311,9 +357,9 @@ export function parseOfflineText(rawText: string): ParsedQuestion[] {
         current.analysis = `${current.analysis ?? ''}\n${line}`.trim();
       } else if (current.options.length > 0) {
         const lastOpt = current.options[current.options.length - 1];
-        lastOpt.text = `${lastOpt.text} ${line}`.trim();
+        lastOpt.text = joinWrappedLine(lastOpt.text, line);
       } else {
-        current.stem = `${current.stem}\n${line}`.trim();
+        current.stem = joinWrappedLine(current.stem, line);
       }
     }
   }
