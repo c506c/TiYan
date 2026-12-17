@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ShuaBankFileSchema,
+  bindAnswerSheet,
+  createSampleBankFile,
+  estimateDeepSeekCostCny,
+  judgeAnswer,
+  normalizeOptions,
+  parseOfflineText,
+  planChunks,
+  sampleCaseAtomic,
+  shuffleCaseAtomic,
+} from '../index.js';
+
+describe('judgeAnswer', () => {
+  it('matches single-choice by letter (case-insensitive) and falls back to option text', () => {
+    const q = {
+      type: 'SINGLE' as const,
+      answer: 'B',
+      options: [
+        { key: 'A', text: '细胞核' },
+        { key: 'B', text: '线粒体' },
+        { key: 'C', text: '高尔基体' },
+      ],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, 'b')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, '线粒体')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, 'A')).toEqual({ correct: false, correctKnown: true });
+  });
+
+  it('normalizes judge variants 对/错/√/×/T/F/正确/错误', () => {
+    const q = {
+      type: 'JUDGE' as const,
+      answer: '对',
+      options: [],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, 'A')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, '√')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, 'T')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, '正确')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, '×')).toEqual({ correct: false, correctKnown: true });
+    expect(judgeAnswer(q, 'F')).toEqual({ correct: false, correctKnown: true });
+  });
+
+  it('grades multiple-choice as canonical all-or-nothing', () => {
+    const q = {
+      type: 'MULTIPLE' as const,
+      answer: 'A, B',
+      options: [
+        { key: 'A', text: '甲' },
+        { key: 'B', text: '乙' },
+        { key: 'C', text: '丙' },
+      ],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, 'BA')).toEqual({ correct: true, correctKnown: true });
+    expect(judgeAnswer(q, 'A')).toEqual({ correct: false, correctKnown: true });
+    expect(judgeAnswer(q, 'ABC')).toEqual({ correct: false, correctKnown: true });
+  });
+
+  it('isolates questions with null or blank reference answer as correctKnown=false', () => {
+    const q = {
+      type: 'SINGLE' as const,
+      answer: '   ',
+      options: [{ key: 'A', text: '选项1' }],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, 'A')).toEqual({ correct: false, correctKnown: false });
+    expect(judgeAnswer({ ...q, answer: null }, 'A')).toEqual({
+      correct: false,
+      correctKnown: false,
+    });
+  });
+});
+
+describe('A3/B atomic shuffle and exam sampling', () => {
+  const items = [
+    { id: 1, caseGroupId: null },
+    { id: 2, caseGroupId: 'case-1' },
+    { id: 3, caseGroupId: 'case-1' },
+    { id: 4, caseGroupId: 'case-1' },
+    { id: 5, caseGroupId: null },
+    { id: 6, caseGroupId: 'case-2' },
+    { id: 7, caseGroupId: 'case-2' },
+    { id: 8, caseGroupId: null },
+    { id: 9, caseGroupId: null },
+    { id: 10, caseGroupId: null },
+  ];
+
+  function seededRng(seed: number) {
+    let s = seed;
+    return () => {
+      s = (s * 1664525 + 1013904223) % 4294967296;
+      return s / 4294967296;
+    };
+  }
+
+  it('keeps sibling case-group questions contiguous in original relative order across 20 seeds', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const shuffled = shuffleCaseAtomic(items, seededRng(seed));
+      expect(shuffled).toHaveLength(items.length);
+      const c1 = shuffled.map((x, idx) => (x.caseGroupId === 'case-1' ? { id: x.id, idx } : null)).filter(Boolean) as { id: number; idx: number }[];
+      expect(c1.map((x) => x.id)).toEqual([2, 3, 4]);
+      expect(c1[1].idx).toBe(c1[0].idx + 1);
+      expect(c1[2].idx).toBe(c1[1].idx + 1);
+
+      const c2 = shuffled.map((x, idx) => (x.caseGroupId === 'case-2' ? { id: x.id, idx } : null)).filter(Boolean) as { id: number; idx: number }[];
+      expect(c2.map((x) => x.id)).toEqual([6, 7]);
+      expect(c2[1].idx).toBe(c2[0].idx + 1);
+    }
+  });
+
+  it('never splits a case group mid-way when sampling a subset', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const sampled = sampleCaseAtomic(items, 4, seededRng(seed));
+      expect(sampled.length).toBeGreaterThan(0);
+      expect(sampled.length).toBeLessThanOrEqual(4);
+      const c1Count = sampled.filter((x) => x.caseGroupId === 'case-1').length;
+      const c2Count = sampled.filter((x) => x.caseGroupId === 'case-2').length;
+      expect([0, 3]).toContain(c1Count);
+      expect([0, 2]).toContain(c2Count);
+    }
+  });
+});
+
+describe('offline parser, answer-sheet binding, option normalization & chunking', () => {
+  it('parses chapters, page markers, auto-fills judge options, and binds chapter-end answers', () => {
+    const raw = `
+[[PG:3]]
+第一章 细胞基础
+一、单选题
+1. 细胞内能量代谢的中心是（）
+A. 核糖体
+B. 线粒体
+C. 溶酶体
+D. 中心体
+2. 下列属于真核细胞特征的是（）
+A. 有核膜包被的细胞核
+B. 线粒体参与氧化磷酸化
+C. 无任何细胞器
+D. 仅有环状DNA
+
+二、判断题
+1. 线粒体含有少量环状 DNA。
+
+参考答案
+一、单选题
+1.B 2.AB
+二、判断题
+1.√
+`;
+    const parsed = bindAnswerSheet(parseOfflineText(raw), raw);
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0].chapter).toBe('第一章 细胞基础');
+    expect(parsed[0].sourcePage).toBe(3);
+    expect(parsed[0].type).toBe('SINGLE');
+    expect(parsed[0].answer).toBe('B');
+    expect(parsed[1].type).toBe('MULTIPLE');
+    expect(parsed[1].answer).toBe('AB');
+    expect(parsed[2].type).toBe('JUDGE');
+    expect(parsed[2].options).toEqual([
+      { key: 'A', text: '正确' },
+      { key: 'B', text: '错误' },
+    ]);
+    expect(parsed[2].answer).toBe('A');
+  });
+
+  it('deduplicates repeated option letters and remaps answer cleanly', () => {
+    const res = normalizeOptions(
+      [
+        { key: 'A', text: '甲' },
+        { key: 'B', text: '乙' },
+        { key: 'B', text: '丙' },
+        { key: 'D', text: '丁' },
+      ],
+      'D',
+    );
+    expect(res.options.map((o) => o.key)).toEqual(['A', 'B', 'C', 'D']);
+    expect(res.options[2].text).toBe('丙');
+    expect(res.answer).toBe('D');
+  });
+
+  it('splits large texts on question boundaries around 6000 chars', () => {
+    const blocks = Array.from({ length: 100 }, (_, i) =>
+      `${i + 1}. 这是第 ${i + 1} 道测试题干，包含足够的中文字符用于验证分块边界不会被腰斩。\nA. 选项甲内容说明较长文本示例\nB. 选项乙内容说明较长文本示例\nC. 选项丙内容说明较长文本示例\nD. 选项丁内容说明较长文本示例\n答案：A\n解析：这是详细解析文本，用于测试约 6000 字切分块规划。\n`,
+    );
+    const full = blocks.join('\n');
+    expect(full.length).toBeGreaterThan(12000);
+    const chunks = planChunks(full, 6000, 300);
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    for (const ch of chunks) {
+      expect(ch.text.length).toBeLessThanOrEqual(6600);
+      expect(ch.text.trim().length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('DeepSeek Beijing peak/off-peak pricing & sample bank', () => {
+  it('computes Beijing peak price = 2x off-peak price for deepseek-flash', () => {
+    const usage = { cacheHit: 1_000_000, cacheMiss: 1_000_000, output: 1_000_000 };
+    // Mon 2026-12-14 10:00 Beijing (+08:00) -> peak
+    const peak = estimateDeepSeekCostCny(
+      'deepseek-flash',
+      usage,
+      Date.parse('2026-12-14T10:00:00+08:00'),
+    );
+    // Sat 2026-12-12 10:00 Beijing (+08:00) -> off-peak
+    const weekend = estimateDeepSeekCostCny(
+      'deepseek-flash',
+      usage,
+      Date.parse('2026-12-12T10:00:00+08:00'),
+    );
+    // Mon 2026-12-14 21:00 Beijing (+08:00) -> off-peak
+    const night = estimateDeepSeekCostCny(
+      'deepseek-flash',
+      usage,
+      Date.parse('2026-12-14T21:00:00+08:00'),
+    );
+    expect(peak.isPeak).toBe(true);
+    expect(peak.cny).toBeCloseTo(10.04, 4);
+    expect(weekend.isPeak).toBe(false);
+    expect(weekend.cny).toBeCloseTo(5.02, 4);
+    expect(night.isPeak).toBe(false);
+    expect(night.cny).toBeCloseTo(5.02, 4);
+  });
+
+  it('validates cold-start sample bank against ShuaBankFileSchema covering all 6 types, A3 case, and LaTeX', () => {
+    const bank = ShuaBankFileSchema.parse(createSampleBankFile());
+    const types = new Set(bank.questions.map((q) => q.type));
+    expect(types).toEqual(
+      new Set(['SINGLE', 'MULTIPLE', 'JUDGE', 'FILL', 'SHORT_ANSWER', 'TERM']),
+    );
+    expect(bank.questions.some((q) => q.subtype === 'A3' && !!q.sharedStem)).toBe(true);
+    expect(bank.questions.some((q) => q.stem.includes('$') || (q.analysis ?? '').includes('$'))).toBe(true);
+  });
+});

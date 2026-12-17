@@ -1,0 +1,16 @@
+{
+  "name": "tiyan",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build -w packages/shared && npm run build -w apps/web && npm run build -w apps/server",
+    "start": "node apps/server/dist/index.js",
+    "test": "npm run test -w packages/shared && npm run test -w apps/server && npm run test -w apps/web"
+  }
+}
