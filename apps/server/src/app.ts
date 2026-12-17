@@ -12,10 +12,13 @@ import { StudyRepo } from './repos/study-repo.js';
 import { createBankRoutes } from './routes/banks.js';
 import { createExamRoutes } from './routes/exams.js';
 import { createImageRoutes } from './routes/images.js';
+import { createImportRoutes } from './routes/imports.js';
 import { createQuestionRoutes } from './routes/questions.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createStudyRoutes } from './routes/study.js';
 import { createWrongbookRoutes } from './routes/wrongbook.js';
+import { exportBankArchive } from './services/archive-qbk.js';
+import { ImportWorker } from './services/import-worker.js';
 
 export interface AppDeps {
   db: AppDb;
@@ -46,8 +49,32 @@ export function createApp(deps: AppDeps) {
   const studyRepo = new StudyRepo(deps.db, bankRepo, questionRepo);
   const examRepo = new ExamRepo(deps.db, bankRepo, questionRepo, studyRepo);
   const statsRepo = new StatsRepo(deps.db);
+  const importWorker = new ImportWorker(deps.db, deps.config, bankRepo, questionRepo);
 
   app.get('/api/health', (c) => c.json({ ok: true, name: 'TiYan' }));
+
+  app.get('/api/banks/:id/export', async (c) => {
+    const id = Number(c.req.param('id'));
+    const includeAiGenerated = c.req.query('includeAiGenerated') !== 'false';
+    try {
+      const exported = await exportBankArchive(
+        deps.db,
+        c.get('ownerId'),
+        id,
+        deps.config.imagesDir,
+        { includeAiGenerated },
+      );
+      return new Response(exported.bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': exported.contentType,
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}`,
+        },
+      });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
 
   app.route('/api/banks', createBankRoutes({ bankRepo, questionRepo, config: deps.config }));
   app.route('/api/questions', createQuestionRoutes({ questionRepo, config: deps.config }));
@@ -56,6 +83,15 @@ export function createApp(deps: AppDeps) {
   app.route('/api/exams', createExamRoutes({ examRepo }));
   app.route('/api/wrongbook', createWrongbookRoutes({ studyRepo }));
   app.route('/api/stats', createStatsRoutes({ statsRepo }));
+  app.route(
+    '/api/imports',
+    createImportRoutes({
+      worker: importWorker,
+      bankRepo,
+      questionRepo,
+      config: deps.config,
+    }),
+  );
 
   app.get('/api/search', (c) => {
     const q = c.req.query('q') ?? '';
