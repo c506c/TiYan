@@ -283,18 +283,14 @@ function buildResponsesRequestBody(
     store: false,
   };
 
-  if (opts.maxTokens && !compat.noMaxOutputTokens) {
-    body.max_output_tokens = opts.maxTokens;
-  }
+  // Codex / ChatGPT Responses backends reject `max_output_tokens` and `text.format: json_object`;
+  // keep default payload strictly aligned with Codex CLI (users can still override via requestParamsJson).
   if (
     provider.temperature !== null &&
     provider.temperature !== undefined &&
     !compat.noTemperature
   ) {
     body.temperature = provider.temperature;
-  }
-  if (opts.jsonMode && !compat.noJsonFormat) {
-    body.text = { format: { type: 'json_object' } };
   }
   if (opts.reasoningEffort && opts.reasoningEffort !== 'off' && !compat.noReasoning) {
     const mappedEffort = opts.reasoningEffort === 'max' ? 'high' : opts.reasoningEffort;

@@ -331,11 +331,17 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
         res.end(JSON.stringify({ error: { message: 'Codex Responses requires /v1/responses with stream=true' } }));
         return;
       }
-      // Simulate Codex relay rejecting text.format json_object on first try
+      // Strict Codex backend assertions: rejects max_output_tokens and text.format=json_object via SSE error (like Codex relays)
       const textCfg = body.text as { format?: { type?: string } } | undefined;
-      if (textCfg?.format?.type === 'json_object') {
-        res.statusCode = 400;
-        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: text.format json_object' } }));
+      if (body.max_output_tokens !== undefined || textCfg?.format?.type === 'json_object') {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.write(
+          `event: error\ndata: ${JSON.stringify({
+            type: 'error',
+            error: { message: 'Upstream service temporarily unavailable' },
+          })}\n\n`,
+        );
+        res.end();
         return;
       }
 
