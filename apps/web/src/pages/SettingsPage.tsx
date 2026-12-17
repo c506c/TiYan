@@ -7,7 +7,9 @@ import {
   Eye,
   Moon,
   Palette,
+  Pencil,
   Plus,
+  RefreshCw,
   Save,
   Sun,
   Trash2,
@@ -40,6 +42,20 @@ export function SettingsPage() {
   const [pModel, setPModel] = useState('deepseek-flash');
   const [pVision, setPVision] = useState(false);
   const [pParams, setPParams] = useState('');
+  const [addModels, setAddModels] = useState<string[]>([]);
+  const [loadingAddModels, setLoadingAddModels] = useState(false);
+
+  // Inline Edit Provider form
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [eWireApi, setEWireApi] = useState<WireApi>('chat_completions');
+  const [eName, setEName] = useState('');
+  const [eUrl, setEUrl] = useState('');
+  const [eKey, setEKey] = useState('');
+  const [eModel, setEModel] = useState('');
+  const [eVision, setEVision] = useState(false);
+  const [eParams, setEParams] = useState('');
+  const [editModels, setEditModels] = useState<string[]>([]);
+  const [loadingEditModels, setLoadingEditModels] = useState(false);
 
   // Custom Prompt Editor
   const [promptKey, setPromptKey] = useState('PARSE');
@@ -106,11 +122,89 @@ export function SettingsPage() {
       });
       setPKey('');
       setPParams('');
+      setAddModels([]);
       setShowAdd(false);
       showToast('模型配置已保存（密钥仅存服务端）');
       await reload();
     } catch (err) {
       showToast(`保存失败：${(err as Error).message}`);
+    }
+  };
+
+  const startEditProvider = (p: MaskedProviderDto) => {
+    setEditingId(p.id);
+    setEWireApi(p.wireApi ?? 'chat_completions');
+    setEName(p.name);
+    setEUrl(p.baseUrl);
+    setEKey('');
+    setEModel(p.model);
+    setEVision(p.supportsVision);
+    setEParams(p.requestParamsJson ?? '');
+    setEditModels([]);
+  };
+
+  const handleSaveEditProvider = async () => {
+    if (editingId === null) return;
+    if (!eName.trim() || !eUrl.trim() || !eModel.trim()) {
+      showToast('请完整填写名称、Base URL 与模型名');
+      return;
+    }
+    try {
+      await api.updateProvider(editingId, {
+        name: eName.trim(),
+        baseUrl: eUrl.trim(),
+        ...(eKey.trim() ? { apiKey: eKey.trim() } : {}),
+        model: eModel.trim(),
+        wireApi: eWireApi,
+        supportsVision: eVision,
+        requestParamsJson: eParams.trim() || null,
+      });
+      setEditingId(null);
+      setEditModels([]);
+      showToast('模型配置已更新');
+      await reload();
+    } catch (err) {
+      showToast(`更新失败：${(err as Error).message}`);
+    }
+  };
+
+  const handleFetchAddModels = async () => {
+    if (!pUrl.trim() || !pKey.trim()) {
+      showToast('请先填写 Base URL 和 API Key 再拉取可用模型');
+      return;
+    }
+    setLoadingAddModels(true);
+    try {
+      const r = await api.fetchModelsPreview(pUrl.trim(), pKey.trim());
+      if (r.ok && r.models && r.models.length > 0) {
+        setAddModels(r.models);
+        showToast(`已拉取 ${r.models.length} 个可用模型，点击下方标签即可填入`);
+      } else {
+        showToast(r.error || '未返回可用模型列表');
+      }
+    } catch (err) {
+      showToast(`拉取失败：${(err as Error).message}`);
+    } finally {
+      setLoadingAddModels(false);
+    }
+  };
+
+  const handleFetchEditModels = async (id: number) => {
+    setLoadingEditModels(true);
+    try {
+      const r = eKey.trim()
+        ? await api.fetchModelsPreview(eUrl.trim(), eKey.trim())
+        : await api.listProviderModels(id);
+      if (r.ok && r.models && r.models.length > 0) {
+        setEditModels(r.models);
+        showToast(`已拉取 ${r.models.length} 个可用模型，点击下方标签即可选择`);
+      } else {
+        showToast(r.error || '该分组未返回可用模型列表');
+      }
+    } catch (err) {
+      showToast(`拉取失败：${(err as Error).message}`);
+    } finally {
+      setLoadingEditModels(false);
     }
   };
 
@@ -310,7 +404,18 @@ export function SettingsPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs text-[var(--text-faint)] mb-1">模型名</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs text-[var(--text-faint)]">模型名</label>
+                  <button
+                    type="button"
+                    disabled={loadingAddModels}
+                    onClick={handleFetchAddModels}
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-deep)] hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingAddModels ? 'animate-spin' : ''}`} />
+                    {loadingAddModels ? '拉取中…' : '拉取可用模型'}
+                  </button>
+                </div>
                 <input
                   value={pModel}
                   onChange={(e) => setPModel(e.target.value)}
@@ -319,6 +424,29 @@ export function SettingsPage() {
                 />
               </div>
             </div>
+            {addModels.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-[var(--text-faint)]">
+                  当前 Key 可用模型（点击选择）：
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {addModels.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setPModel(m)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border cursor-pointer ${
+                        pModel === m
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold'
+                          : 'border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div>
               <label className="block text-xs text-[var(--text-faint)] mb-1">
                 自定义请求参数 JSON（可选；值设为 null 可剔除上游不兼容字段，如 {`{"temperature": null}`} 或 {`{"reasoning": {"effort": "xhigh"}}`}）
@@ -359,131 +487,269 @@ export function SettingsPage() {
             {providers.map((p) => (
               <div
                 key={p.id}
-                className="p-4 rounded-xl border border-[var(--line-strong)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className="p-4 rounded-xl border border-[var(--line-strong)] space-y-3"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-sm">{p.name}</span>
-                    {p.isPrimary && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold">
-                        主部
-                      </span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm">{p.name}</span>
+                      {p.isPrimary && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold">
+                          主部
+                        </span>
+                      )}
+                      {p.wireApi === 'responses' ? (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] border border-[var(--accent)]/40 text-[var(--accent-deep)] font-mono">
+                          Responses · 流式
+                        </span>
+                      ) : (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] text-[var(--text-faint)] font-mono">
+                          Chat
+                        </span>
+                      )}
+                      {p.supportsVision && (
+                        <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
+                          <Eye className="h-3 w-3" /> 视觉
+                        </span>
+                      )}
+                      <span className="text-xs font-mono text-[var(--text-faint)]">{p.model}</span>
+                    </div>
+                    <div className="text-xs text-[var(--text-faint)] truncate">
+                      {p.baseUrl} · Key: {p.apiKeyMasked}
+                    </div>
+                    {testResults[p.id] && (
+                      <div className="text-xs text-[var(--accent-deep)] break-all">{testResults[p.id]}</div>
                     )}
-                    {p.wireApi === 'responses' ? (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] border border-[var(--accent)]/40 text-[var(--accent-deep)] font-mono">
-                        Responses · 流式
-                      </span>
-                    ) : (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] text-[var(--text-faint)] font-mono">
-                        Chat
-                      </span>
+                    {balances[p.id] && (
+                      <div className="text-xs text-[var(--ok)]">{balances[p.id]}</div>
                     )}
-                    {p.supportsVision && (
-                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
-                        <Eye className="h-3 w-3" /> 视觉
-                      </span>
-                    )}
-                    <span className="text-xs font-mono text-[var(--text-faint)]">{p.model}</span>
                   </div>
-                  <div className="text-xs text-[var(--text-faint)] truncate">
-                    {p.baseUrl} · Key: {p.apiKeyMasked}
-                  </div>
-                  {testResults[p.id] && (
-                    <div className="text-xs text-[var(--accent-deep)]">{testResults[p.id]}</div>
-                  )}
-                  {balances[p.id] && (
-                    <div className="text-xs text-[var(--ok)]">{balances[p.id]}</div>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {!p.isPrimary && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {!p.isPrimary && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.updateProvider(p.id, { isPrimary: true });
+                          await reload();
+                        }}
+                        className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
+                      >
+                        设为主部
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingId === p.id ? setEditingId(null) : startEditProvider(p)
+                      }
+                      className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
+                    >
+                      <Pencil className="h-3 w-3" /> {editingId === p.id ? '收起' : '编辑'}
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.updateProvider(p.id, { isPrimary: true });
+                        const nextApi: WireApi =
+                          p.wireApi === 'responses' ? 'chat_completions' : 'responses';
+                        await api.updateProvider(p.id, { wireApi: nextApi });
+                        showToast(
+                          nextApi === 'responses'
+                            ? `已切换为 Responses 流式协议`
+                            : `已切换为 Chat Completions 协议`,
+                        );
                         await reload();
                       }}
                       className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
                     >
-                      设为主部
+                      {p.wireApi === 'responses' ? '切 Chat' : '切 Responses'}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const nextApi: WireApi =
-                        p.wireApi === 'responses' ? 'chat_completions' : 'responses';
-                      await api.updateProvider(p.id, { wireApi: nextApi });
-                      showToast(
-                        nextApi === 'responses'
-                          ? `已切换为 Responses 流式协议`
-                          : `已切换为 Chat Completions 协议`,
-                      );
-                      await reload();
-                    }}
-                    className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
-                  >
-                    {p.wireApi === 'responses' ? '切 Chat' : '切 Responses'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.updateProvider(p.id, { enabled: !p.enabled });
-                      await reload();
-                    }}
-                    className={`tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs ${
-                      p.enabled ? 'text-[var(--ok)]' : 'text-[var(--text-faint)]'
-                    }`}
-                  >
-                    {p.enabled ? '已启用' : '已停用'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setTestResults((m) => ({ ...m, [p.id]: '测试连通中…' }));
-                      try {
-                        const r = await api.testProvider(p.id);
-                        setTestResults((m) => ({
-                          ...m,
-                          [p.id]: r.ok ? `连通成功 (${r.latencyMs}ms)` : `失败：${r.error}`,
-                        }));
-                      } catch (err) {
-                        setTestResults((m) => ({ ...m, [p.id]: `失败：${(err as Error).message}` }));
-                      }
-                    }}
-                    className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
-                  >
-                    <Wifi className="h-3 w-3" /> 测试
-                  </button>
-                  {p.baseUrl.includes('deepseek.com') && (
                     <button
                       type="button"
                       onClick={async () => {
-                        const b = await api.getProviderBalance(p.id);
-                        setBalances((m) => ({
-                          ...m,
-                          [p.id]: b.available
-                            ? `账户余额：${b.totalBalance} ${b.currency}`
-                            : b.message ?? '不可用',
-                        }));
+                        await api.updateProvider(p.id, { enabled: !p.enabled });
+                        await reload();
+                      }}
+                      className={`tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs ${
+                        p.enabled ? 'text-[var(--ok)]' : 'text-[var(--text-faint)]'
+                      }`}
+                    >
+                      {p.enabled ? '已启用' : '已停用'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setTestResults((m) => ({ ...m, [p.id]: '测试连通中…' }));
+                        try {
+                          const r = await api.testProvider(p.id);
+                          setTestResults((m) => ({
+                            ...m,
+                            [p.id]: r.ok ? `连通成功 (${r.latencyMs}ms)` : `失败：${r.error}`,
+                          }));
+                        } catch (err) {
+                          setTestResults((m) => ({ ...m, [p.id]: `失败：${(err as Error).message}` }));
+                        }
                       }}
                       className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
                     >
-                      查余额
+                      <Wifi className="h-3 w-3" /> 测试
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.deleteProvider(p.id);
-                      await reload();
-                    }}
-                    className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--err)]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                    {p.baseUrl.includes('deepseek.com') && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const b = await api.getProviderBalance(p.id);
+                          setBalances((m) => ({
+                            ...m,
+                            [p.id]: b.available
+                              ? `账户余额：${b.totalBalance} ${b.currency}`
+                              : b.message ?? '不可用',
+                          }));
+                        }}
+                        className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
+                      >
+                        查余额
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteProvider(p.id);
+                        await reload();
+                      }}
+                      className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--err)]"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
+
+                {editingId === p.id && (
+                  <div className="rounded-xl bg-[var(--bg-sunken)] p-3.5 space-y-3 border-t border-[var(--line)]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                      <div>
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">名称</label>
+                        <input
+                          value={eName}
+                          onChange={(e) => setEName(e.target.value)}
+                          className="tiyan-input w-full text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">接口协议（wire_api）</label>
+                        <select
+                          value={eWireApi}
+                          onChange={(e) => setEWireApi(e.target.value as WireApi)}
+                          className="tiyan-input w-full text-sm"
+                        >
+                          <option value="chat_completions">Chat Completions (/v1/chat/completions)</option>
+                          <option value="responses">Codex Responses (/v1/responses · 全程流式)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">Base URL</label>
+                        <input
+                          value={eUrl}
+                          onChange={(e) => setEUrl(e.target.value)}
+                          className="tiyan-input w-full text-sm"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs text-[var(--text-faint)]">模型名</label>
+                          <button
+                            type="button"
+                            disabled={loadingEditModels}
+                            onClick={() => handleFetchEditModels(p.id)}
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-deep)] hover:underline cursor-pointer"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${loadingEditModels ? 'animate-spin' : ''}`} />
+                            {loadingEditModels ? '拉取中…' : '拉取可用模型'}
+                          </button>
+                        </div>
+                        <input
+                          value={eModel}
+                          onChange={(e) => setEModel(e.target.value)}
+                          className="tiyan-input w-full text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">
+                          新 API Key（留空则沿用已保存密钥）
+                        </label>
+                        <input
+                          type="password"
+                          value={eKey}
+                          onChange={(e) => setEKey(e.target.value)}
+                          placeholder="留空保持不变"
+                          className="tiyan-input w-full text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">
+                          自定义请求参数 JSON（可选）
+                        </label>
+                        <input
+                          value={eParams}
+                          onChange={(e) => setEParams(e.target.value)}
+                          placeholder='{"temperature": null}'
+                          className="tiyan-input w-full text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    {editModels.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[var(--text-faint)]">
+                          该 Key 分组可用模型（共 {editModels.length} 个，点击即可填入）：
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                          {editModels.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setEModel(m)}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-mono border cursor-pointer ${
+                                eModel === m
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold'
+                                  : 'border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--accent)]'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={eVision}
+                          onChange={(e) => setEVision(e.target.checked)}
+                        />
+                        支持视觉识图
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="tiyan-btn tiyan-btn-ghost px-3 py-1.5 text-xs"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveEditProvider}
+                          className="tiyan-btn tiyan-btn-primary px-4 py-1.5 text-xs"
+                        >
+                          <Save className="h-3.5 w-3.5" /> 保存修改
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

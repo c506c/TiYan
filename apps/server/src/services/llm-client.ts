@@ -76,7 +76,18 @@ export function normalizeApiRoot(rawUrl: string): string {
     .replace(/\/+$/, '')
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/responses$/i, '')
+    .replace(/\/models$/i, '')
     .replace(/\/v\d+$/i, '');
+}
+
+export function normalizeModelsUrl(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/\/+$/, '');
+  if (/\/models$/i.test(cleaned)) return cleaned;
+  const stripped = cleaned
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/responses$/i, '');
+  if (/\/(v\d+|codex)$/i.test(stripped)) return `${stripped}/models`;
+  return `${stripped}/v1/models`;
 }
 
 export function extractJsonFromText(raw: string): unknown {
@@ -651,6 +662,41 @@ export class LlmClient {
       truncated: finishReason === 'length',
       usage,
     };
+  }
+
+  async listModels(
+    provider: Pick<LlmProviderRecord, 'baseUrl' | 'apiKey'>,
+  ): Promise<string[]> {
+    const endpoint = normalizeModelsUrl(provider.baseUrl);
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 240)}`);
+    }
+    const raw = (await res.json()) as {
+      data?: Array<{ id?: string }>;
+      models?: Array<{ id?: string; name?: string } | string>;
+    };
+    const ids = new Set<string>();
+    if (Array.isArray(raw.data)) {
+      for (const item of raw.data) {
+        if (item?.id) ids.add(String(item.id).trim());
+      }
+    } else if (Array.isArray(raw.models)) {
+      for (const item of raw.models) {
+        if (typeof item === 'string' && item.trim()) ids.add(item.trim());
+        else if (item && typeof item === 'object') {
+          const val = item.id ?? item.name;
+          if (val) ids.add(String(val).trim());
+        }
+      }
+    }
+    return [...ids].filter(Boolean).sort();
   }
 
   async queryDeepSeekBalance(

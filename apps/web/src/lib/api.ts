@@ -513,6 +513,14 @@ export const api = {
       `/api/providers/${id}/test`,
       { method: 'POST' },
     ),
+  listProviderModels: (id: number) =>
+    request<{ ok: boolean; models?: string[]; error?: string }>(`/api/providers/${id}/models`),
+  fetchModelsPreview: (baseUrl: string, apiKey: string) =>
+    request<{ ok: boolean; models?: string[]; error?: string }>('/api/providers/fetch-models', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, apiKey }),
+    }),
   getProviderBalance: (id: number) =>
     request<{ available: boolean; currency?: string; totalBalance?: string; message?: string }>(
       `/api/providers/${id}/balance`,

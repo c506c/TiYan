@@ -7,7 +7,7 @@ import { createApp } from '../app.js';
 import { ensureDataDirs, loadConfig } from '../config.js';
 import { openDatabase } from '../db/database.js';
 import { runMigrations } from '../db/migrations.js';
-import { extractJsonFromText, normalizeBaseUrl, normalizeEndpoint } from '../services/llm-client.js';
+import { extractJsonFromText, normalizeBaseUrl, normalizeEndpoint, normalizeModelsUrl } from '../services/llm-client.js';
 import { aggregateVerdicts, parseDeepSolveMarkdown } from '../services/three-ministries.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -320,6 +320,11 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
     const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
     const baseUrl = await startMockOpenAi(({ url, body }, res) => {
       seen.push({ url, body });
+      if (url === '/v1/models') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'gpt-5.3-codex' }, { id: 'gpt-5.1-codex' }] }));
+        return;
+      }
       // Strict Codex proxy assertions: MUST hit /v1/responses AND MUST have stream: true
       if (url !== '/v1/responses' || body.stream !== true) {
         res.statusCode = 400;
@@ -472,5 +477,14 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
     expect(askRes.status).toBe(200);
     const askText = await askRes.text();
     expect(askText).toContain('Codex 流式追问回复');
+
+    // 4. Models list discovery for Responses providers
+    expect(normalizeModelsUrl('https://jarvisai.to/v1')).toBe('https://jarvisai.to/v1/models');
+    expect(normalizeModelsUrl('https://api.openai.com')).toBe('https://api.openai.com/v1/models');
+    const modelsRes = await app.request(`/api/providers/${prov.id}/models`);
+    expect(modelsRes.status).toBe(200);
+    const modelsJson = await modelsRes.json();
+    expect(modelsJson.ok).toBe(true);
+    expect(modelsJson.models).toEqual(['gpt-5.1-codex', 'gpt-5.3-codex']);
   });
 });

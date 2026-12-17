@@ -77,6 +77,30 @@ export function createProviderRoutes(deps: {
     }
   });
 
+  app.post('/fetch-models', async (c) => {
+    const body = z
+      .object({ baseUrl: z.string().url(), apiKey: z.string().min(1) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ ok: false, error: '请先填写合法的 Base URL 和 API Key' }, 400);
+    try {
+      const models = await deps.llmClient.listModels(body.data);
+      return c.json({ ok: true, models });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error).message }, 400);
+    }
+  });
+
+  app.get('/:id/models', async (c) => {
+    const prov = deps.providerRepo.getFull(c.get('ownerId'), Number(c.req.param('id')));
+    if (!prov) return c.json({ error: '模型配置不存在' }, 404);
+    try {
+      const models = await deps.llmClient.listModels(prov);
+      return c.json({ ok: true, models });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error).message }, 400);
+    }
+  });
+
   app.get('/:id/balance', async (c) => {
     const prov = deps.providerRepo.getFull(c.get('ownerId'), Number(c.req.param('id')));
     if (!prov) return c.json({ error: '模型配置不存在' }, 404);
