@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
+import { sanitizeImageFilename } from '../routes/images.js';
 import { ensureDataDirs, loadConfig } from '../config.js';
 import { openDatabase } from '../db/database.js';
 import { runMigrations } from '../db/migrations.js';
@@ -147,6 +148,20 @@ describe('Banks, virtual groups, questions, images, and search APIs', () => {
 
     const serveRes = await app.request(`/api/images/${filename}`);
     expect(serveRes.status).toBe(200);
+    expect(serveRes.headers.get('x-content-type-options')).toBe('nosniff');
+
+    // SVG image must serve sandboxed CSP so scripts cannot execute on direct navigation
+    const svgForm = new FormData();
+    svgForm.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'], { type: 'image/svg+xml' }), 'vec.svg');
+    const svgUp = await app.request('/api/images', { method: 'POST', body: svgForm });
+    expect(svgUp.status).toBe(201);
+    const { filename: svgFile } = (await svgUp.json()) as { filename: string };
+    const svgServe = await app.request(`/api/images/${svgFile}`);
+    expect(svgServe.status).toBe(200);
+    expect(svgServe.headers.get('content-security-policy')).toContain('sandbox');
+    expect(svgServe.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(sanitizeImageFilename('.')).toBeNull();
+    expect(sanitizeImageFilename('..')).toBeNull();
 
     const evilRes = await app.request('/api/images/..%2Ftiyan.db');
     expect(evilRes.status).toBe(400);

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
@@ -67,23 +68,59 @@ export function createImportRoutes(deps: {
     const file = form['file'];
     if (!(file instanceof File)) return c.json({ error: '缺少文件 file' }, 400);
     const targetBankIdRaw = form['targetBankId'];
-    const targetBankId = targetBankIdRaw ? Number(targetBankIdRaw) : null;
+    let targetBankId: number | null = null;
+    if (targetBankIdRaw !== undefined && String(targetBankIdRaw).trim() !== '') {
+      const parsedId = Number(targetBankIdRaw);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        return c.json({ error: '无效的目标题库 ID' }, 400);
+      }
+      targetBankId = parsedId;
+    }
     const bytes = Buffer.from(await file.arrayBuffer());
 
     try {
-      const { bank, images } = await parseBankArchive(bytes, file.name);
-      fs.mkdirSync(deps.config.imagesDir, { recursive: true });
-      for (const [imgName, imgBuf] of images) {
-        const safe = sanitizeImageFilename(imgName);
-        if (safe) fs.writeFileSync(path.join(deps.config.imagesDir, safe), imgBuf);
-      }
-
       const ownerId = c.get('ownerId');
-      let finalBankId: number;
-      if (targetBankId) {
+      if (targetBankId !== null) {
         const target = deps.bankRepo.getBank(ownerId, targetBankId);
         if (!target || target.isGroup) return c.json({ error: '目标题库不存在' }, 400);
-        finalBankId = target.id;
+      }
+
+      const { bank, images } = await parseBankArchive(bytes, file.name);
+
+      // Namespace imported image filenames to avoid cross-bank overwrites
+      const prefix = `arc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const renameMap = new Map<string, string>();
+      const filesToWrite: Array<{ destName: string; buf: Buffer }> = [];
+      for (const [imgName, imgBuf] of images) {
+        const safe = sanitizeImageFilename(imgName);
+        if (!safe) continue;
+        const destName = sanitizeImageFilename(`${prefix}_${safe}`) ?? safe;
+        renameMap.set(safe, destName);
+        filesToWrite.push({ destName, buf: imgBuf });
+      }
+
+      const rewriteTokens = (txt: string | null | undefined): string | null | undefined => {
+        if (!txt || renameMap.size === 0) return txt;
+        return txt.replace(/\[\[IMG:([a-zA-Z0-9._-]+)\]\]/g, (full, name) => {
+          const mapped = renameMap.get(name);
+          return mapped ? `[[IMG:${mapped}]]` : full;
+        });
+      };
+
+      const rewrittenQuestions = bank.questions.map((q) => ({
+        ...q,
+        stem: rewriteTokens(q.stem) ?? q.stem,
+        sharedStem: rewriteTokens(q.sharedStem),
+        analysis: rewriteTokens(q.analysis),
+        images: (q.images ?? []).map((img) => {
+          const safe = sanitizeImageFilename(img);
+          return (safe && renameMap.get(safe)) || img;
+        }),
+      }));
+
+      let finalBankId: number;
+      if (targetBankId !== null) {
+        finalBankId = targetBankId;
       } else {
         const created = deps.bankRepo.createBank(ownerId, {
           name: bank.name,
@@ -93,8 +130,15 @@ export function createImportRoutes(deps: {
         });
         finalBankId = created.id;
       }
-      deps.questionRepo.insertMany(ownerId, finalBankId, bank.questions);
-      return c.json({ bankId: finalBankId, addedCount: bank.questions.length }, 201);
+      deps.questionRepo.insertMany(ownerId, finalBankId, rewrittenQuestions);
+
+      if (filesToWrite.length > 0) {
+        fs.mkdirSync(deps.config.imagesDir, { recursive: true });
+        for (const f of filesToWrite) {
+          fs.writeFileSync(path.join(deps.config.imagesDir, f.destName), f.buf);
+        }
+      }
+      return c.json({ bankId: finalBankId, addedCount: rewrittenQuestions.length }, 201);
     } catch (err) {
       return c.json({ error: `解析题库包失败：${(err as Error).message}` }, 400);
     }
@@ -203,7 +247,11 @@ export function createImportRoutes(deps: {
   });
 
   app.post('/:id/pause', (c) => {
-    deps.worker.pauseJob(c.req.param('id'));
+    const ownerId = c.get('ownerId');
+    const jobId = c.req.param('id');
+    const job = deps.worker.getJob(ownerId, jobId);
+    if (!job) return c.json({ error: '任务不存在' }, 404);
+    deps.worker.pauseJob(jobId);
     return c.json({ ok: true });
   });
 
@@ -216,11 +264,10 @@ export function createImportRoutes(deps: {
   app.get('/:id/events', (c) => {
     const ownerId = c.get('ownerId');
     const jobId = c.req.param('id');
+    const current = deps.worker.getJob(ownerId, jobId);
+    if (!current) return c.json({ error: '任务不存在' }, 404);
     return streamSSE(c, async (stream) => {
-      const current = deps.worker.getJob(ownerId, jobId);
-      if (current) {
-        await stream.writeSSE({ event: 'progress', data: JSON.stringify(current) });
-      }
+      await stream.writeSSE({ event: 'progress', data: JSON.stringify(current) });
       await new Promise<void>((resolve) => {
         const unsub = deps.worker.subscribe(jobId, async (evt) => {
           await stream.writeSSE({ event: evt.type, data: JSON.stringify(evt.data) });

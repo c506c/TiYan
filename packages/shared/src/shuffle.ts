@@ -1,12 +1,14 @@
 export interface CaseGroupable {
   id: number;
+  bankId?: number | null;
   caseGroupId?: string | null;
 }
 
 /**
  * Groups items sharing the same non-empty `caseGroupId` into ordered blocks,
- * preserving each sibling's original relative order. Items without a caseGroupId
- * form single-item blocks.
+ * preserving each sibling's original relative order. When `bankId` is present,
+ * grouping is scoped by `bankId:caseGroupId` so virtual groups never merge
+ * colliding group IDs from distinct child banks.
  */
 export function groupIntoCaseBlocks<T extends CaseGroupable>(items: T[]): T[][] {
   const blocks: T[][] = [];
@@ -18,11 +20,12 @@ export function groupIntoCaseBlocks<T extends CaseGroupable>(items: T[]): T[][] 
       blocks.push([item]);
       continue;
     }
-    const existingIdx = groupBlockIndex.get(gid);
+    const scopedKey = item.bankId != null ? `${item.bankId}:${gid}` : gid;
+    const existingIdx = groupBlockIndex.get(scopedKey);
     if (existingIdx !== undefined) {
       blocks[existingIdx].push(item);
     } else {
-      groupBlockIndex.set(gid, blocks.length);
+      groupBlockIndex.set(scopedKey, blocks.length);
       blocks.push([item]);
     }
   }

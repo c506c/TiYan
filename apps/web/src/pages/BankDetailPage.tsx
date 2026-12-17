@@ -105,9 +105,9 @@ export function BankDetailPage() {
           className="absolute left-0 top-0 bottom-0 w-2"
           style={{ backgroundColor: bank.accentColor || 'var(--accent)' }}
         />
-        <div className="pl-2 flex flex-col md:flex-row md:items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <h1 className="tiyan-heading text-2xl sm:text-3xl font-bold">{bank.name}</h1>
+        <div className="pl-2 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <h1 className="tiyan-heading text-2xl sm:text-3xl font-bold break-words">{bank.name}</h1>
             {bank.note && <p className="text-sm text-[var(--text-soft)]">{bank.note}</p>}
             <div className="flex flex-wrap gap-3 pt-2 text-xs text-[var(--text-soft)]">
               <span>总题数 <strong>{bank.questionCount}</strong></span>
@@ -119,7 +119,7 @@ export function BankDetailPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2 shrink-0">
+          <div className="flex flex-wrap gap-2">
             {!bank.isGroup && (
               <>
                 <button

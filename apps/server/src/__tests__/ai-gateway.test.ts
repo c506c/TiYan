@@ -7,7 +7,8 @@ import { createApp } from '../app.js';
 import { ensureDataDirs, loadConfig } from '../config.js';
 import { openDatabase } from '../db/database.js';
 import { runMigrations } from '../db/migrations.js';
-import { normalizeBaseUrl } from '../services/llm-client.js';
+import { extractJsonFromText, normalizeBaseUrl } from '../services/llm-client.js';
+import { aggregateVerdicts, parseDeepSolveMarkdown } from '../services/three-ministries.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 
@@ -271,5 +272,31 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
     expect(withChat.askChat).toHaveLength(2);
     expect(withChat.askChat[0].role).toBe('user');
     expect(withChat.askChat[1].content).toContain('这是流式追问回答');
+  });
+
+  it('extracts JSON containing inner fenced code blocks and accurately parses **答案：** and acronym answers like A（ATP供能）', () => {
+    const wrapped = '说明如下：\n```json\n{"answer":"A","analysis":"示例代码:\\n```ts\\nconst x = 1;\\n```"}\n```';
+    const obj = extractJsonFromText(wrapped) as { answer: string; analysis: string };
+    expect(obj.answer).toBe('A');
+    expect(obj.analysis).toContain('const x = 1');
+
+    const md = parseDeepSolveMarkdown('### **答案：** B\n\n解析内容\n**置信度：** 93');
+    expect(md.answer).toBe('B');
+    expect(md.confidence).toBe(93);
+
+    const agg = aggregateVerdicts(
+      {
+        id: 1, bankId: 1, orderInBank: 1, chapter: null, type: 'SINGLE', subtype: null,
+        caseGroupId: null, stem: 's', sharedStem: null, sharedOptions: [],
+        options: [{ key: 'A', text: 'ATP' }, { key: 'B', text: 'GTP' }],
+        sourcePage: null, answer: 'A', originalAnswer: null, aiAnswer: null,
+        answerVerified: false, deepSolved: false, minimalSolved: false, analysis: null,
+        aiGenerated: false, confidence: null, agreement: null, dissent: [], askChat: [],
+        notes: [], images: [], createdAt: 0,
+      },
+      { answer: 'A（ATP供能）', analysis: 'ok', confidence: 90 },
+      [],
+    );
+    expect(agg.answer).toBe('A');
   });
 });

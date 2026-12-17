@@ -15,6 +15,15 @@ import { RichText } from '../components/RichText';
 import { api, type ImportJobDto } from '../lib/api';
 import { rasterizePdfPages } from '../lib/pdf-rasterizer';
 
+const TYPE_ZH: Record<string, string> = {
+  SINGLE: '单选题',
+  MULTIPLE: '多选题',
+  JUDGE: '判断题',
+  FILL: '填空题',
+  SHORT_ANSWER: '简答题',
+  TERM: '名词解释',
+};
+
 const PRESS_STAGES = [
   { key: 'PENDING', label: '1. 原稿摄取' },
   { key: 'OCR_RUNNING', label: '2. 视觉识图' },
@@ -120,7 +129,7 @@ export function ImportPage() {
     setStatusMsg('正在摄取文件…');
     try {
       const ext = selectedFile.name.toLowerCase();
-      if (ext.endsWith('.json') || ext.endsWith('.qbk')) {
+      if (tab === 'archive' || ext.endsWith('.json') || ext.endsWith('.qbk') || ext.endsWith('.zip')) {
         const res = await api.importArchiveFile(selectedFile, targetBankId);
         navigate(`/banks/${res.bankId}`);
         return;
@@ -265,8 +274,8 @@ export function ImportPage() {
                 onChange={(e) => setSourceMode(e.target.value as 'AI' | 'OFFLINE')}
                 className="tiyan-input w-full text-sm"
               >
-                <option value="AI">AI 分块结构化（无模型自动回退离线正则）</option>
-                <option value="OFFLINE">纯离线正则解析（零费用秒级）</option>
+                <option value="AI">AI 智能解析（无模型自动离线兜底）</option>
+                <option value="OFFLINE">纯离线正则（零费用秒级）</option>
               </select>
             </div>
           )}
@@ -384,7 +393,9 @@ export function ImportPage() {
             <div>
               <h2 className="tiyan-heading text-lg font-bold">压印流水线 · {activeJob.bankName}</h2>
               <p className="text-xs text-[var(--text-soft)] mt-0.5">
-                {activeJob.message || activeJob.errorMessage || activeJob.stage}
+                {activeJob.stage === 'FAILED'
+                  ? activeJob.errorMessage || activeJob.message || '导入失败'
+                  : activeJob.message || activeJob.stage}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -397,7 +408,7 @@ export function ImportPage() {
                   <Pause className="h-3.5 w-3.5" /> 暂停（保留断点）
                 </button>
               )}
-              {activeJob.stage === 'PAUSED' && (
+              {['PAUSED', 'FAILED'].includes(activeJob.stage) && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -406,11 +417,18 @@ export function ImportPage() {
                   }}
                   className="tiyan-btn tiyan-btn-primary px-3.5 py-1.5 text-xs"
                 >
-                  <Play className="h-3.5 w-3.5" /> 从断点继续
+                  <Play className="h-3.5 w-3.5" /> {activeJob.stage === 'FAILED' ? '重试任务' : '从断点继续'}
                 </button>
               )}
             </div>
           </div>
+
+          {activeJob.errorMessage && (
+            <div className="rounded-lg bg-[var(--err-soft)] text-[var(--err)] px-4 py-2.5 text-xs flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{activeJob.errorMessage}</span>
+            </div>
+          )}
 
           {/* 5-Stage Visual Track */}
           <div className="grid grid-cols-5 gap-2">
@@ -485,8 +503,8 @@ export function ImportPage() {
                   >
                     <div className="flex items-center justify-between text-[var(--text-faint)]">
                       <span>
-                        #{idx + 1} · {q.type} {q.subtype ? `(${q.subtype})` : ''} ·{' '}
-                        {q.chapter || '未分章节'}
+                        #{idx + 1} · {TYPE_ZH[q.type ?? 'SINGLE'] ?? q.type}{' '}
+                        {q.subtype ? `(${q.subtype}型)` : ''} · {q.chapter || '未分章节'}
                       </span>
                       <span className={q.answer ? 'text-[var(--ok)] font-bold' : 'text-[var(--warn)]'}>
                         答案：{q.answer ?? '缺失'}
@@ -529,10 +547,10 @@ export function ImportPage() {
                 <div className="min-w-0">
                   <div className="font-medium truncate">{j.bankName}</div>
                   <div className="text-xs text-[var(--text-faint)]">
-                    {j.stage} · {j.parsedCount} 题 · {j.message}
+                    {j.stage} · {j.parsedCount} 题 · {j.stage === 'FAILED' ? j.errorMessage || j.message : j.message}
                   </div>
                 </div>
-                {['PAUSED', 'PREVIEW', 'RUNNING'].includes(j.stage) && (
+                {['PAUSED', 'PREVIEW', 'RUNNING', 'OCR_RUNNING', 'FAILED'].includes(j.stage) && (
                   <button
                     type="button"
                     onClick={() => setActiveJob(j)}

@@ -7,6 +7,15 @@ import { RichText } from '../components/RichText';
 import { useStudyHeartbeat } from '../hooks/useStudyHeartbeat';
 import { api } from '../lib/api';
 
+const TYPE_ZH: Record<string, string> = {
+  SINGLE: '单选题',
+  MULTIPLE: '多选题',
+  JUDGE: '判断题',
+  FILL: '填空题',
+  SHORT_ANSWER: '简答题',
+  TERM: '名词解释',
+};
+
 function formatClock(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -49,12 +58,14 @@ export function ExamPage() {
     return () => clearInterval(t);
   }, [loading]);
 
-  const recordTimeForCurrent = () => {
+  const recordTimeForCurrent = (): Record<number, number> => {
     const q = questions[index];
-    if (!q) return;
+    if (!q) return itemDurations;
     const delta = Date.now() - enterTimeRef.current;
     enterTimeRef.current = Date.now();
-    setItemDurations((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + delta }));
+    const nextDurations = { ...itemDurations, [q.id]: (itemDurations[q.id] ?? 0) + delta };
+    setItemDurations(nextDurations);
+    return nextDurations;
   };
 
   const switchTo = (nextIdx: number) => {
@@ -64,7 +75,7 @@ export function ExamPage() {
 
   const handleSubmit = async () => {
     if (!runId || submitting) return;
-    recordTimeForCurrent();
+    const finalDurations = recordTimeForCurrent();
     const unanswered = questions.filter((q) => !(answers[q.id] ?? '').trim()).length;
     if (unanswered > 0 && !confirm(`还有 ${unanswered} 题未作答，确定现在交卷吗？`)) return;
 
@@ -74,7 +85,7 @@ export function ExamPage() {
       for (const q of questions) {
         payload[String(q.id)] = {
           userAnswer: answers[q.id] ?? '',
-          durationMs: itemDurations[q.id] ?? 0,
+          durationMs: finalDurations[q.id] ?? 0,
         };
       }
       await api.submitExam(runId, { durationMs: elapsedSec * 1000, answers: payload });
@@ -133,8 +144,8 @@ export function ExamPage() {
                 第 {index + 1} / {questions.length} 题
               </span>
               <span className="px-2 py-0.5 rounded bg-[var(--bg-sunken)] text-[var(--text-soft)]">
-                {current.type}
-                {current.subtype ? ` · ${current.subtype}` : ''}
+                {TYPE_ZH[current.type] ?? current.type}
+                {current.subtype ? ` · ${current.subtype}型` : ''}
               </span>
               {current.chapter && <span className="text-[var(--text-faint)]">{current.chapter}</span>}
             </div>

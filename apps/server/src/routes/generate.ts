@@ -28,13 +28,17 @@ export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
     const body = startGenerateSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
 
-    const runPromise = deps.worker.run(ownerId, { bankId, ...body.data });
-    if (body.data.waitForCompletion) {
-      const done = await runPromise;
-      return c.json(done);
+    try {
+      const runPromise = deps.worker.run(ownerId, { bankId, ...body.data });
+      if (body.data.waitForCompletion) {
+        const done = await runPromise;
+        return c.json(done);
+      }
+      void runPromise.catch(() => {});
+      return c.json({ ok: true, job: deps.worker.getJob(ownerId, bankId) });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
     }
-    void runPromise;
-    return c.json({ ok: true, job: deps.worker.getJob(ownerId, bankId) });
   });
 
   app.post('/:bankId/pause', (c) => {

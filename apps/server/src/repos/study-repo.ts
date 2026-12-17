@@ -54,6 +54,11 @@ export class StudyRepo {
     questions: QuestionDto[];
     roundAnswers: Record<number, { userAnswer: string; correct: boolean | null }>;
   } {
+    const bank = this.bankRepo.getBank(ownerId, input.bankId);
+    if (!bank) {
+      throw new Error('题库不存在');
+    }
+
     const normalizedFilter = StudyFilterSchema.parse(input.filter ?? {});
     const filterHash = computeFilterHash(normalizedFilter);
     const filterJson = JSON.stringify(normalizedFilter);

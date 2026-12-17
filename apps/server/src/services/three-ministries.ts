@@ -37,8 +37,25 @@ function normalizeAnswerComparable(q: QuestionDto, raw: string): string {
     return judgeLetterFor(s) ?? s.toUpperCase();
   }
   if (q.type === 'SINGLE' || q.type === 'MULTIPLE') {
-    const letters = s.toUpperCase().replace(/[^A-Z]/g, '');
-    if (letters) return [...new Set([...letters])].sort().join('');
+    const cleaned = s.replace(/^(?:参考答案|正确答案|标准答案|答案|选项|选)\s*[:：]?\s*/, '').trim();
+    const upper = cleaned.toUpperCase();
+    // 1. Pure option-letter list (e.g., "A", "A, C", "B、D", "ABCD")
+    const strippedSeps = upper.replace(/[\s,、，/;；+&]+/g, '');
+    if (/^[A-H]{1,8}$/.test(strippedSeps)) {
+      return [...new Set([...strippedSeps])].sort().join('');
+    }
+    // 2. Leading option letter(s) followed by delimiter or parenthetical explanation (e.g., "A（ATP供能）", "B. 内容", "A、C（理由）")
+    const leadingMatch = upper.match(
+      /^([A-H](?:[\s,、，/;；+&]*[A-H])*)(?=[\s（(.:：，,。\-—]|$)/,
+    );
+    if (leadingMatch?.[1]) {
+      const letters = leadingMatch[1].replace(/[^A-H]/g, '');
+      if (letters) return [...new Set([...letters])].sort().join('');
+    }
+    // 3. Fallback: match against option texts if model answered with option content
+    const opts = q.options.length > 0 ? q.options : q.sharedOptions;
+    const matchedOpt = opts.find((o) => o.text.trim() === cleaned);
+    if (matchedOpt) return matchedOpt.key.toUpperCase();
   }
   return s;
 }
@@ -114,12 +131,16 @@ export function parseDeepSolveMarkdown(raw: string): {
   const bodyLines: string[] = [];
 
   for (const line of lines) {
-    const ansMatch = line.match(/^(?:\*\*)?答案(?:\*\*)?\s*[:：]\s*(.+)$/);
+    const ansMatch = line.match(
+      /^(?:#{1,6}\s*|[-*]\s*)?(?:\*\*)?(?:参考|标准|最终)?答案(?:\*\*)?\s*[:：](?:\*\*)?\s*(.+)$/,
+    );
     if (ansMatch && answer === null) {
       answer = ansMatch[1].replace(/\*\*/g, '').trim();
       continue;
     }
-    const confMatch = line.match(/^(?:\*\*)?置信度(?:\*\*)?\s*[:：]\s*(\d{1,3})/);
+    const confMatch = line.match(
+      /^(?:#{1,6}\s*|[-*]\s*)?(?:\*\*)?置信度(?:\*\*)?\s*[:：](?:\*\*)?\s*(\d{1,3})/,
+    );
     if (confMatch) {
       confidence = Math.max(0, Math.min(100, Number(confMatch[1])));
       continue;
@@ -129,7 +150,11 @@ export function parseDeepSolveMarkdown(raw: string): {
 
   return {
     answer,
-    analysis: bodyLines.join('\n').replace(/^(?:\*\*)?解析(?:\*\*)?\s*[:：]\s*/, '').trim() || raw.trim(),
+    analysis:
+      bodyLines
+        .join('\n')
+        .replace(/^(?:#{1,6}\s*)?(?:\*\*)?解析(?:\*\*)?\s*[:：](?:\*\*)?\s*/, '')
+        .trim() || raw.trim(),
     confidence,
   };
 }
@@ -224,39 +249,60 @@ export class ThreeMinistriesService {
     const askOneProvider = async (
       provider: LlmProviderRecord,
     ): Promise<Map<number, SingleModelVerdict>> => {
-      const res = await this.client.chat(provider, {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        jsonMode: true,
-        maxTokens: opts.minimal ? 1600 : 3200,
-        reasoningEffort: effort,
-      });
-      this.providerRepo.recordUsage(
-        ownerId,
-        provider,
-        opts.minimal ? 'batch_minimal' : 'batch_answer',
-        res.usage,
-        opts.taskId,
-      );
-      totalUsage.cacheHit += res.usage.cacheHit;
-      totalUsage.cacheMiss += res.usage.cacheMiss;
-      totalUsage.output += res.usage.output;
+      const backoffs = [0, 600, 1500];
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < backoffs.length; attempt++) {
+        if (backoffs[attempt] > 0) await sleep(backoffs[attempt]);
+        try {
+          const res = await this.client.chat(provider, {
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            jsonMode: true,
+            maxTokens: opts.minimal ? 1600 : 3200,
+            reasoningEffort: effort,
+          });
+          this.providerRepo.recordUsage(
+            ownerId,
+            provider,
+            opts.minimal ? 'batch_minimal' : 'batch_answer',
+            res.usage,
+            opts.taskId,
+          );
+          totalUsage.cacheHit += res.usage.cacheHit;
+          totalUsage.cacheMiss += res.usage.cacheMiss;
+          totalUsage.output += res.usage.output;
 
-      const parsed = extractJsonFromText(res.content) as {
-        items?: Array<{ id: number; answer?: string; analysis?: string; confidence?: number }>;
-      };
-      const map = new Map<number, SingleModelVerdict>();
-      for (const item of parsed.items ?? []) {
-        if (!item || typeof item.id !== 'number' || !item.answer) continue;
-        map.set(item.id, {
-          answer: String(item.answer).trim(),
-          analysis: String(item.analysis ?? '').trim(),
-          confidence: Number(item.confidence ?? 85),
-        });
+          if (res.truncated && !res.content.trim()) {
+            throw new Error('HTTP 503: 批量生成响应被截断为空');
+          }
+          const parsed = extractJsonFromText(res.content) as {
+            items?: Array<{ id: number | string; answer?: string; analysis?: string; confidence?: number }>;
+          };
+          const map = new Map<number, SingleModelVerdict>();
+          for (const item of parsed.items ?? []) {
+            if (!item || !item.answer) continue;
+            const numericId = Number(item.id);
+            if (!Number.isFinite(numericId)) continue;
+            map.set(numericId, {
+              answer: String(item.answer).trim(),
+              analysis: String(item.analysis ?? '').trim(),
+              confidence: Number(item.confidence ?? 85),
+            });
+          }
+          if (map.size === 0 && res.truncated) {
+            throw new Error('HTTP 503: 批量生成响应被截断');
+          }
+          return map;
+        } catch (err) {
+          lastErr = err;
+          if ((!isRetryableError(err) && !String(err).includes('JSON')) || attempt === backoffs.length - 1) {
+            throw err;
+          }
+        }
       }
-      return map;
+      throw lastErr ?? new Error('批量生成失败');
     };
 
     const runSecondaries = !opts.minimal && opts.useThreeMinistries && secondaries.length > 0;
@@ -369,18 +415,21 @@ export class ThreeMinistriesService {
             void onEvent({ event: delta.type, data: { text: delta.text } });
           },
         );
-        // Never persist empty/truncated garbage
-        if (res.truncated && !res.content.trim()) {
-          throw new Error('模型输出被截断且正文为空');
-        }
+        // Never persist empty or mid-sentence truncated responses as complete
         if (!res.content.trim()) {
-          throw new Error('模型返回空内容');
+          throw new Error(res.truncated ? '模型输出被截断且正文为空' : '模型返回空内容');
+        }
+        if (res.truncated && attempt < backoffs.length - 1) {
+          throw new Error('模型输出被截断（length），正在重试');
         }
         primaryRes = res;
         break;
       } catch (err) {
         lastErr = err;
-        if (!isRetryableError(err) || attempt === backoffs.length - 1) throw err;
+        const retryable =
+          isRetryableError(err) ||
+          (err instanceof Error && err.message.includes('截断'));
+        if (!retryable || attempt === backoffs.length - 1) throw err;
         await onEvent({ event: 'retry', data: { attempt: attempt + 1 } });
       }
     }
@@ -403,8 +452,13 @@ export class ThreeMinistriesService {
       secResults,
     );
 
-    const updated = this.applyVerdictToQuestion(ownerId, q, agg, { deepSolved: true });
-    await onEvent({ event: 'done', data: { question: updated, usage: primaryRes.usage } });
+    const updated = this.applyVerdictToQuestion(ownerId, q, agg, {
+      deepSolved: !primaryRes.truncated,
+    });
+    await onEvent({
+      event: 'done',
+      data: { question: updated, usage: primaryRes.usage, truncated: primaryRes.truncated },
+    });
     return updated;
   }
 }

@@ -27,7 +27,7 @@ import { exportBankArchive } from './services/archive-qbk.js';
 import { BackupService } from './services/backup-service.js';
 import { GenerateWorker } from './services/generate-worker.js';
 import { ImportWorker, type RunImportOptions } from './services/import-worker.js';
-import { extractJsonFromText, LlmClient } from './services/llm-client.js';
+import { extractJsonFromText, isRetryableError, LlmClient } from './services/llm-client.js';
 import { getEffectivePrompt } from './services/prompts.js';
 import { ThreeMinistriesService } from './services/three-ministries.js';
 import type { ParsedQuestion } from '@tiyan/shared';
@@ -76,40 +76,60 @@ export function createApp(deps: AppDeps) {
     if (primary) {
       const parsePrompt = getEffectivePrompt(deps.db, ownerId, 'PARSE');
       runners.llmParseChunk = async (chunk, onStream) => {
-        const res = await llmClient.chat(primary, {
-          messages: [
-            { role: 'system', content: parsePrompt },
-            { role: 'user', content: chunk.text },
-          ],
-          jsonMode: true,
-          maxTokens: 4096,
-          reasoningEffort: 'off', // Hard spec rule: parse always disables thinking
-        });
-        providerRepo.recordUsage(ownerId, primary, 'import_parse', res.usage);
-        onStream?.(res.content);
-        const raw = extractJsonFromText(res.content) as {
-          questions?: Partial<ParsedQuestion>[];
-        };
-        const list = (Array.isArray(raw) ? raw : raw.questions ?? []).map((item) => ({
-          chapter: item.chapter ?? null,
-          type: item.type ?? 'SINGLE',
-          subtype: item.subtype ?? null,
-          caseGroupId: item.caseGroupId ?? null,
-          stem: String(item.stem ?? '').trim(),
-          sourceNumber: item.sourceNumber ?? null,
-          sharedStem: item.sharedStem ?? null,
-          sharedOptions: item.sharedOptions ?? [],
-          options: item.options ?? [],
-          answer: item.answer ?? null,
-          analysis: item.analysis ?? null,
-          sourcePage: item.sourcePage ?? chunk.startPage ?? null,
-          images: item.images ?? [],
-        })) as ParsedQuestion[];
-        return {
-          questions: list.filter((x) => x.stem.length > 0),
-          usage: res.usage,
-          streamPreview: res.content.slice(-300),
-        };
+        const backoffs = [0, 600, 1500];
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < backoffs.length; attempt++) {
+          if (backoffs[attempt] > 0) {
+            await new Promise((r) => setTimeout(r, backoffs[attempt]));
+          }
+          try {
+            const res = await llmClient.chat(primary, {
+              messages: [
+                { role: 'system', content: parsePrompt },
+                { role: 'user', content: chunk.text },
+              ],
+              jsonMode: true,
+              maxTokens: 4096,
+              reasoningEffort: 'off', // Hard spec rule: parse always disables thinking
+            });
+            providerRepo.recordUsage(ownerId, primary, 'import_parse', res.usage);
+            onStream?.(res.content);
+            if (res.truncated && !res.content.trim()) {
+              throw new Error('HTTP 503: 分块解析响应被截断为空');
+            }
+            const raw = extractJsonFromText(res.content) as {
+              questions?: Partial<ParsedQuestion>[];
+            };
+            const list = (Array.isArray(raw) ? raw : raw.questions ?? []).map((item) => ({
+              chapter: item.chapter ?? null,
+              type: item.type ?? 'SINGLE',
+              subtype: item.subtype ?? null,
+              caseGroupId: item.caseGroupId ?? null,
+              stem: String(item.stem ?? '').trim(),
+              sourceNumber: item.sourceNumber ?? null,
+              sharedStem: item.sharedStem ?? null,
+              sharedOptions: item.sharedOptions ?? [],
+              options: item.options ?? [],
+              answer: item.answer ?? null,
+              analysis: item.analysis ?? null,
+              sourcePage: item.sourcePage ?? chunk.startPage ?? null,
+              images: item.images ?? [],
+            })) as ParsedQuestion[];
+            if (res.truncated && list.length === 0) {
+              throw new Error('HTTP 503: 分块解析输出被截断且无有效题目');
+            }
+            return {
+              questions: list.filter((x) => x.stem.length > 0),
+              usage: res.usage,
+              streamPreview: res.content.slice(-300),
+            };
+          } catch (err) {
+            lastErr = err;
+            const retryable = isRetryableError(err) || String(err).includes('JSON');
+            if (!retryable || attempt === backoffs.length - 1) throw err;
+          }
+        }
+        throw lastErr ?? new Error('分块解析失败');
       };
     }
 
@@ -214,7 +234,11 @@ export function createApp(deps: AppDeps) {
     const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
     const candidate = path.resolve(distDir, '.' + reqPath);
     let target = path.join(distDir, 'index.html');
-    if (candidate.startsWith(distDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    if (
+      candidate.startsWith(distDir + path.sep) &&
+      fs.existsSync(candidate) &&
+      fs.statSync(candidate).isFile()
+    ) {
       target = candidate;
     }
     if (!fs.existsSync(target)) return c.text('Not Found', 404);

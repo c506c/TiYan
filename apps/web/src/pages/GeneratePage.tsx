@@ -28,6 +28,13 @@ export function GeneratePage() {
     Promise.all([api.getBankDetail(bankId), api.getGenerateJob(bankId)]).then(([d, j]) => {
       setDetail(d);
       setJob(j);
+      if (j) {
+        setScope(j.scope);
+        setSelectedChapters(j.chapters ?? []);
+        setConcurrency(j.concurrency ?? 3);
+        setReasoningEffort(j.reasoningEffort ?? 'low');
+        setUseThreeMinistries(Boolean(j.useThreeMinistries));
+      }
     });
   }, [bankId]);
 

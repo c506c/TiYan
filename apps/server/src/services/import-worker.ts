@@ -62,7 +62,8 @@ export interface RunImportOptions {
 interface ParsedJsonlLine {
   chunkIndex: number;
   indexInChunk: number;
-  question: ParsedQuestion;
+  empty?: true;
+  question?: ParsedQuestion;
 }
 
 interface OcrPageLine {
@@ -171,10 +172,12 @@ export class ImportWorker {
     const id = `imp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     fs.mkdirSync(this.config.importsDir, { recursive: true });
     const rawPath = path.join(this.config.importsDir, `raw_${id}.txt`);
+    const baseRawPath = path.join(this.config.importsDir, `base_raw_${id}.txt`);
     const parsedPath = path.join(this.config.importsDir, `parsed_${id}.jsonl`);
     const ocrPath = path.join(this.config.importsDir, `ocr_pages_${id}.jsonl`);
     const imgStageDir = path.join(this.config.importsDir, `qimgs_${id}`);
     fs.writeFileSync(rawPath, input.rawText, 'utf-8');
+    fs.writeFileSync(baseRawPath, input.rawText, 'utf-8');
 
     if (input.stagedImages && input.stagedImages.size > 0) {
       fs.mkdirSync(imgStageDir, { recursive: true });
@@ -278,6 +281,7 @@ export class ImportWorker {
 
     try {
       const rawTextPath = String(row.raw_text_path);
+      const baseRawPath = path.join(path.dirname(rawTextPath), `base_raw_${jobId}.txt`);
       const ocrPagesPath = String(row.ocr_pages_path);
       const parsedPath = String(row.parsed_path);
       const imagesStageDir = String(row.images_stage_dir);
@@ -296,12 +300,24 @@ export class ImportWorker {
           .sort();
 
         if (pageFiles.length > 0) {
+          // Ensure base extracted text (pre-OCR) is snapshotted once so resumes never append OCR twice
+          if (!fs.existsSync(baseRawPath)) {
+            const initialRaw = fs.existsSync(rawTextPath) ? fs.readFileSync(rawTextPath, 'utf-8') : '';
+            fs.writeFileSync(baseRawPath, initialRaw, 'utf-8');
+          }
+
           const donePages = new Map<number, string>();
           if (fs.existsSync(ocrPagesPath)) {
             for (const line of fs.readFileSync(ocrPagesPath, 'utf-8').split('\n')) {
               if (!line.trim()) continue;
-              const rec = JSON.parse(line) as OcrPageLine;
-              donePages.set(rec.page, rec.text);
+              try {
+                const rec = JSON.parse(line) as OcrPageLine;
+                if (typeof rec.page === 'number' && typeof rec.text === 'string') {
+                  donePages.set(rec.page, rec.text);
+                }
+              } catch {
+                // Skip truncated trailing JSONL line from abrupt process exit
+              }
             }
           }
 
@@ -309,6 +325,7 @@ export class ImportWorker {
             stage: 'OCR_RUNNING',
             ocr_total: pageFiles.length,
             ocr_done: donePages.size,
+            error_message: null,
             message: `视觉模型识图中（${donePages.size}/${pageFiles.length} 页）`,
           });
 
@@ -323,9 +340,11 @@ export class ImportWorker {
             const pageNum = Number(file.match(/page_(\d+)/)?.[1] ?? 0);
             if (donePages.has(pageNum)) continue;
             if (!opts.visionOcrPage) {
+              const errMsg = '未配置支持视觉识图的模型，请先在设置中启用带「支持视觉」的模型后再试';
               this.updateJobDb(ownerId, jobId, {
                 stage: 'FAILED',
-                error_message: '未配置支持视觉识图的模型，请先在设置中启用带「支持视觉」的模型后再试',
+                message: errMsg,
+                error_message: errMsg,
               });
               return this.getJob(ownerId, jobId)!;
             }
@@ -352,13 +371,13 @@ export class ImportWorker {
             });
           }
 
-          // Assemble full OCR raw text with [[PG:n]] markers
+          // Deterministically rebuild rawTextPath from baseRawPath + donePages (idempotent across resumes)
           const assembled = [...donePages.entries()]
             .sort((a, b) => a[0] - b[0])
             .map(([pg, txt]) => `[[PG:${pg}]]\n${txt}`)
             .join('\n\n');
-          const existingRaw = fs.existsSync(rawTextPath) ? fs.readFileSync(rawTextPath, 'utf-8').trim() : '';
-          fs.writeFileSync(rawTextPath, existingRaw ? `${existingRaw}\n\n${assembled}` : assembled, 'utf-8');
+          const baseRaw = fs.existsSync(baseRawPath) ? fs.readFileSync(baseRawPath, 'utf-8').trim() : '';
+          fs.writeFileSync(rawTextPath, baseRaw ? `${baseRaw}\n\n${assembled}` : assembled, 'utf-8');
         }
       }
 
@@ -372,9 +391,11 @@ export class ImportWorker {
 
       const rawText = fs.existsSync(rawTextPath) ? fs.readFileSync(rawTextPath, 'utf-8') : '';
       if (!rawText.trim()) {
+        const errMsg = '未提取到任何文本内容';
         this.updateJobDb(ownerId, jobId, {
           stage: 'FAILED',
-          error_message: '未提取到任何文本内容',
+          message: errMsg,
+          error_message: errMsg,
         });
         return this.getJob(ownerId, jobId)!;
       }
@@ -385,6 +406,7 @@ export class ImportWorker {
           stage: 'RUNNING',
           total_units: 1,
           done_units: 0,
+          error_message: null,
           message:
             sourceMode === 'AI' && !opts.llmParseChunk
               ? '未配置 AI 模型，自动回退到离线正则解析...'
@@ -402,6 +424,7 @@ export class ImportWorker {
           done_units: 1,
           parsed_count: parsed.length,
           parse_report_json: JSON.stringify(report),
+          error_message: null,
           message: `解析完成，共识别 ${parsed.length} 题，请预览确认`,
         });
         return this.getJob(ownerId, jobId)!;
@@ -414,9 +437,15 @@ export class ImportWorker {
       if (fs.existsSync(parsedPath)) {
         for (const line of fs.readFileSync(parsedPath, 'utf-8').split('\n')) {
           if (!line.trim()) continue;
-          const rec = JSON.parse(line) as ParsedJsonlLine;
-          completedChunks.add(rec.chunkIndex);
-          existingParsedCount++;
+          try {
+            const rec = JSON.parse(line) as ParsedJsonlLine;
+            if (typeof rec.chunkIndex === 'number') {
+              completedChunks.add(rec.chunkIndex);
+              if (!rec.empty && rec.question) existingParsedCount++;
+            }
+          } catch {
+            // Skip truncated trailing JSONL line from abrupt process exit
+          }
         }
       }
 
@@ -425,6 +454,7 @@ export class ImportWorker {
         total_units: chunks.length,
         done_units: completedChunks.size,
         parsed_count: existingParsedCount,
+        error_message: null,
         message: `准备解析 ${chunks.length} 段（已完成 ${completedChunks.size} 段）`,
       });
 
@@ -443,18 +473,29 @@ export class ImportWorker {
             cacheMiss += res.usage.cacheMiss;
             outputTokens += res.usage.output;
           }
-          // Single writer append for this chunk
-          const serialized = res.questions
-            .map((q, idx) =>
-              JSON.stringify({
-                chunkIndex: chunk.index,
-                indexInChunk: idx,
-                question: this.extractInlineImgTokens(q),
-              } satisfies ParsedJsonlLine),
-            )
-            .join('\n');
-          if (serialized) {
+          // Single writer append for this chunk; namespace caseGroupId per job+chunk so parallel chunks never collide
+          if (res.questions.length > 0) {
+            const serialized = res.questions
+              .map((q, idx) => {
+                const cleaned = this.extractInlineImgTokens(q);
+                if (cleaned.caseGroupId?.trim() && !cleaned.caseGroupId.startsWith(`${jobId}_`)) {
+                  cleaned.caseGroupId = `${jobId}_c${chunk.index}_${cleaned.caseGroupId.trim()}`;
+                }
+                return JSON.stringify({
+                  chunkIndex: chunk.index,
+                  indexInChunk: idx,
+                  question: cleaned,
+                } satisfies ParsedJsonlLine);
+              })
+              .join('\n');
             fs.appendFileSync(parsedPath, serialized + '\n', 'utf-8');
+          } else {
+            // Record empty-chunk sentinel so resuming never re-bills cover/TOC chunks
+            fs.appendFileSync(
+              parsedPath,
+              JSON.stringify({ chunkIndex: chunk.index, indexInChunk: -1, empty: true } satisfies ParsedJsonlLine) + '\n',
+              'utf-8',
+            );
           }
           completedChunks.add(chunk.index);
           parsedCount += res.questions.length;
@@ -493,8 +534,9 @@ export class ImportWorker {
         return this.getJob(ownerId, jobId)!;
       }
 
-      // Fixed worker pool for remaining chunks
-      const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 3));
+      // Fixed worker pool for remaining chunks (guard against NaN concurrency)
+      const rawConc = Number(opts.concurrency ?? 3);
+      const concurrency = Math.max(1, Math.min(6, Number.isFinite(rawConc) ? Math.floor(rawConc) : 3));
       let cursor = 0;
       const workers = Array.from({ length: Math.min(concurrency, remaining.length) }, async () => {
         while (cursor < remaining.length && !this.pausedJobs.has(jobId)) {
@@ -513,9 +555,11 @@ export class ImportWorker {
       }
 
       if (completedChunks.size === 0 && failedChunks.length > 0) {
+        const errMsg = `全部 ${failedChunks.length} 个分块解析失败：${failedChunks[0].reason}`;
         this.updateJobDb(ownerId, jobId, {
           stage: 'FAILED',
-          error_message: `全部 ${failedChunks.length} 个分块解析失败：${failedChunks[0].reason}`,
+          message: errMsg,
+          error_message: errMsg,
         });
         return this.getJob(ownerId, jobId)!;
       }
@@ -527,9 +571,18 @@ export class ImportWorker {
         stage: 'PREVIEW',
         parsed_count: assembled.length,
         parse_report_json: JSON.stringify(report),
+        error_message: null,
         message: `解析完成：共 ${assembled.length} 题${failedChunks.length ? `（${failedChunks.length} 段失败可查看报告）` : ''}`,
       });
 
+      return this.getJob(ownerId, jobId)!;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.updateJobDb(ownerId, jobId, {
+        stage: 'FAILED',
+        message: errMsg,
+        error_message: errMsg,
+      });
       return this.getJob(ownerId, jobId)!;
     } finally {
       this.runningJobs.delete(jobId);
@@ -562,7 +615,14 @@ export class ImportWorker {
     const lines: ParsedJsonlLine[] = [];
     for (const raw of fs.readFileSync(parsedPath, 'utf-8').split('\n')) {
       if (!raw.trim()) continue;
-      lines.push(JSON.parse(raw) as ParsedJsonlLine);
+      try {
+        const parsed = JSON.parse(raw) as ParsedJsonlLine;
+        if (!parsed.empty && parsed.question) {
+          lines.push(parsed);
+        }
+      } catch {
+        // Skip truncated trailing JSONL line
+      }
     }
     lines.sort((a, b) => a.chunkIndex * 100000 + a.indexInChunk - (b.chunkIndex * 100000 + b.indexInChunk));
 
@@ -570,6 +630,7 @@ export class ImportWorker {
     const seen = new Set<string>();
     const deduped: ParsedQuestion[] = [];
     for (const l of lines) {
+      if (!l.question) continue;
       const q = this.extractInlineImgTokens(l.question);
       const normOpt = normalizeOptions(q.options ?? [], q.answer);
       q.options = normOpt.options;
@@ -654,9 +715,21 @@ export class ImportWorker {
       .prepare('SELECT * FROM import_jobs WHERE owner_id = ? AND id = ?')
       .get(ownerId, jobId) as Record<string, unknown> | undefined;
     if (!row) throw new Error('导入任务不存在');
+    if (String(row.stage) === 'COMPLETED') {
+      throw new Error('该导入任务已完成入库，请勿重复提交');
+    }
+
+    const targetId = input.targetBankId ?? (row.target_bank_id as number | null);
+    if (targetId != null) {
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        throw new Error('无效的目标题库 ID');
+      }
+      const existing = this.bankRepo.getBank(ownerId, targetId);
+      if (!existing || existing.isGroup) throw new Error('目标追加题库不存在');
+    }
 
     const preview = this.getPreview(ownerId, jobId)!;
-    const finalQuestions: Partial<ShuaQuestionJson>[] =
+    const rawQuestions: Partial<ShuaQuestionJson>[] =
       input.questions ??
       preview.questions.map((q) => ({
         chapter: q.chapter,
@@ -673,26 +746,55 @@ export class ImportWorker {
         images: q.images,
       }));
 
-    // Copy staged images into permanent question_images/ directory
+    // Build collision-free image rename map before persisting
     const stageDir = String(row.images_stage_dir);
+    const renameMap = new Map<string, string>();
+    const filesToCopy: Array<{ src: string; dest: string }> = [];
     if (fs.existsSync(stageDir)) {
-      fs.mkdirSync(this.config.imagesDir, { recursive: true });
-      for (const q of finalQuestions) {
+      for (const q of rawQuestions) {
         for (const img of q.images ?? []) {
           const safe = sanitizeImageFilename(img);
-          if (!safe) continue;
+          if (!safe || renameMap.has(safe)) continue;
           const src = path.join(stageDir, safe);
           if (fs.existsSync(src)) {
-            fs.copyFileSync(src, path.join(this.config.imagesDir, safe));
+            const namespaced = sanitizeImageFilename(`${jobId}_${safe}`) ?? safe;
+            renameMap.set(safe, namespaced);
+            filesToCopy.push({ src, dest: path.join(this.config.imagesDir, namespaced) });
           }
         }
       }
     }
 
-    const targetId = input.targetBankId ?? (row.target_bank_id as number | null);
+    const rewriteTextTokens = (txt: string | null | undefined): string | null | undefined => {
+      if (!txt || renameMap.size === 0) return txt;
+      return txt.replace(/\[\[IMG:([a-zA-Z0-9._-]+)\]\]/g, (full, name) => {
+        const mapped = renameMap.get(name);
+        return mapped ? `[[IMG:${mapped}]]` : full;
+      });
+    };
+
+    const finalQuestions: Partial<ShuaQuestionJson>[] = rawQuestions.map((q) => ({
+      ...q,
+      stem: rewriteTextTokens(q.stem) ?? '',
+      sharedStem: rewriteTextTokens(q.sharedStem),
+      analysis: rewriteTextTokens(q.analysis),
+      images: (q.images ?? []).map((img) => {
+        const safe = sanitizeImageFilename(img);
+        return (safe && renameMap.get(safe)) || img;
+      }),
+    }));
+
     let bankId: number;
 
     this.db.transaction(() => {
+      // Re-check COMPLETED inside transaction to prevent concurrent double-commits
+      const cur = this.db
+        .prepare('SELECT stage FROM import_jobs WHERE owner_id = ? AND id = ?')
+        .get(ownerId, jobId) as { stage: string } | undefined;
+      if (cur?.stage === 'COMPLETED') {
+        throw new Error('该导入任务已完成入库，请勿重复提交');
+      }
+
       if (targetId) {
         const existing = this.bankRepo.getBank(ownerId, targetId);
         if (!existing || existing.isGroup) throw new Error('目标追加题库不存在');
@@ -707,11 +809,19 @@ export class ImportWorker {
       this.questionRepo.insertMany(ownerId, bankId, finalQuestions);
       this.db
         .prepare(
-          `UPDATE import_jobs SET stage = 'COMPLETED', target_bank_id = ?, message = ?, updated_at = ?
+          `UPDATE import_jobs SET stage = 'COMPLETED', target_bank_id = ?, message = ?, error_message = NULL, updated_at = ?
            WHERE owner_id = ? AND id = ?`,
         )
         .run(bankId, `已成功入库 ${finalQuestions.length} 题`, Date.now(), ownerId, jobId);
     });
+
+    // Only write image files after DB transaction succeeds
+    if (filesToCopy.length > 0) {
+      fs.mkdirSync(this.config.imagesDir, { recursive: true });
+      for (const f of filesToCopy) {
+        fs.copyFileSync(f.src, f.dest);
+      }
+    }
 
     return { bankId: bankId!, addedCount: finalQuestions.length };
   }

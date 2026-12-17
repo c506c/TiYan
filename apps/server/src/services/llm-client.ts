@@ -68,21 +68,45 @@ export function extractJsonFromText(raw: string): unknown {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // Strip markdown code fence if wrapped
+    // 1. Try fenced markdown block (first try outermost ```...``` span so inner code blocks inside JSON strings don't prematurely terminate it)
+    const firstFence = trimmed.match(/```(?:json)?\s*\r?\n?/i);
+    if (firstFence && firstFence.index !== undefined) {
+      const innerStart = firstFence.index + firstFence[0].length;
+      const lastFenceIdx = trimmed.lastIndexOf('```');
+      if (lastFenceIdx > innerStart) {
+        try {
+          return JSON.parse(trimmed.slice(innerStart, lastFenceIdx).trim());
+        } catch {
+          // Fall through to non-greedy fence & outermost bracket extraction
+        }
+      }
+    }
     const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fence?.[1]) {
-      return JSON.parse(fence[1].trim());
+      try {
+        return JSON.parse(fence[1].trim());
+      } catch {
+        // Fall through to outermost {...} / [...] extraction
+      }
     }
-    // Try extracting outermost {...} or [...]
+    // 2. Try extracting outermost {...} or [...]
     const objStart = trimmed.indexOf('{');
     const objEnd = trimmed.lastIndexOf('}');
     if (objStart !== -1 && objEnd > objStart) {
-      return JSON.parse(trimmed.slice(objStart, objEnd + 1));
+      try {
+        return JSON.parse(trimmed.slice(objStart, objEnd + 1));
+      } catch {
+        // Fall through to [...]
+      }
     }
     const arrStart = trimmed.indexOf('[');
     const arrEnd = trimmed.lastIndexOf(']');
     if (arrStart !== -1 && arrEnd > arrStart) {
-      return JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
+      try {
+        return JSON.parse(trimmed.slice(arrStart, arrEnd + 1));
+      } catch {
+        // Fall through to error
+      }
     }
     throw new Error('无法从模型输出中提取有效 JSON');
   }

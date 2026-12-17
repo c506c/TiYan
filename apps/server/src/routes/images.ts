@@ -21,7 +21,7 @@ export function sanitizeImageFilename(raw: string): string | null {
     return null;
   }
   const base = path.basename(raw);
-  if (!SAFE_FILENAME_RE.test(base)) return null;
+  if (base === '.' || base === '..' || !SAFE_FILENAME_RE.test(base)) return null;
   return base;
 }
 
@@ -60,12 +60,18 @@ export function createImageRoutes(deps: { config: AppConfig }) {
     const ext = path.extname(safe).toLowerCase();
     const contentType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
     const bytes = fs.readFileSync(resolvedFile);
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    };
+    if (ext === '.svg') {
+      headers['Content-Security-Policy'] =
+        "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
+    }
     return new Response(new Uint8Array(bytes), {
       status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Cache-Control': 'public, max-age=31536000, immutable',
-      },
+      headers,
     });
   });
 

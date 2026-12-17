@@ -70,7 +70,7 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
       };
     });
 
-    const { app } = setupApp();
+    const { app, db } = setupApp();
     await app.request('/api/providers', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -143,6 +143,27 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
     const afterBroken2 = await (await app.request(`/api/questions/${qMissing.id}`)).json();
     expect(afterBroken1.analysis).toContain('解析');
     expect(afterBroken2.minimalSolved).toBe(false);
+
+    // 4) ALL-scope checkpoint resume: a PAUSED ALL job with qMissing already completed must skip qMissing on resume
+    db.prepare(
+      `INSERT INTO generate_jobs (owner_id, bank_id, stage, scope, concurrency, reasoning_effort, use_three_ministries, total, done, ok, fail, completed_ids_json, updated_at)
+       VALUES ('local', ?, 'PAUSED', 'ALL', 1, 'off', 0, 2, 1, 1, 0, ?, ?)
+       ON CONFLICT(owner_id, bank_id) DO UPDATE SET stage='PAUSED', scope='ALL', total=2, done=1, ok=1, fail=0, completed_ids_json=excluded.completed_ids_json`,
+    ).run(bank.id, JSON.stringify([qMissing.id]), Date.now());
+    const callsBeforeResume = seenRequests.length;
+    await app.request(`/api/generate/${bank.id}/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'ALL', waitForCompletion: true }),
+    });
+    const newCalls = seenRequests.slice(callsBeforeResume);
+    expect(newCalls).toHaveLength(1);
+    const resumedPromptText = JSON.stringify(newCalls[0].messages);
+    expect(resumedPromptText).toContain('有答案缺解析');
+    expect(resumedPromptText).not.toContain('缺答案题');
+    const jobAfterResume = await (await app.request(`/api/generate/${bank.id}`)).json();
+    expect(jobAfterResume.done).toBe(2);
+    expect(jobAfterResume.ok).toBe(2);
   });
 
   it('exports and atomically restores full-site backup while preserving local providers, settings, and rejecting bad checksums', async () => {
@@ -161,6 +182,29 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ questionId: qs[0].id, mode: 'SEQUENTIAL', userAnswer: 'A' }),
+    });
+    // Also create study_progress + exam_runs to verify backup restores BOTH cleanly
+    await app.request('/api/study/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bankId: seed.id, mode: 'SEQUENTIAL', filter: {} }),
+    });
+    await app.request('/api/study/cursor', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bankId: seed.id, mode: 'SEQUENTIAL', filter: {}, currentIndex: 3 }),
+    });
+    const exam = await (
+      await app.request('/api/exams', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ bankId: seed.id, filter: {} }),
+      })
+    ).json();
+    await app.request(`/api/exams/${exam.id}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ durationMs: 10000, answers: { [qs[0].id]: { userAnswer: 'B', durationMs: 2000 } } }),
     });
     await app.request('/api/providers', {
       method: 'POST',
@@ -205,6 +249,14 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
     expect(restoredBanks).toHaveLength(1);
     expect(restoredBanks[0].questionCount).toBe(12);
     expect(fs.existsSync(path.join(config.imagesDir, 'bak_img.png'))).toBe(true);
+
+    // Critical #1 verification: study_progress ("续刷") & exam_runs MUST survive backup restore!
+    const restoredLatest = await (await app.request('/api/study/latest')).json();
+    expect(restoredLatest).not.toBeNull();
+    expect(restoredLatest.currentIndex).toBe(3);
+    const restoredReport = await (await app.request(`/api/exams/${exam.id}/report`)).json();
+    expect(restoredReport.id).toBe(exam.id);
+    expect(restoredReport.correctCount).toBe(1);
 
     // Local providers & settings MUST remain untouched
     const provs = await (await app.request('/api/providers')).json();

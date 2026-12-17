@@ -191,7 +191,7 @@ export function StudyPage() {
         runId: roundId,
         durationMs,
         isRebrush,
-        deferMastered: isRebrush,
+        deferMastered: false,
       });
       setRoundAnswers((prev) => ({
         ...prev,
@@ -225,7 +225,7 @@ export function StudyPage() {
         runId: roundId,
         durationMs,
         isRebrush,
-        deferMastered: isRebrush,
+        deferMastered: false,
       });
       setRoundAnswers((prev) => ({
         ...prev,
@@ -288,7 +288,11 @@ export function StudyPage() {
         (evt, data) => {
           if (deepTargetIdRef.current !== targetId) return;
           const d = data as { text?: string; question?: QuestionDto; error?: string };
-          if (evt === 'reasoning' && d.text) setDeepReasoning((p) => p + d.text);
+          if (evt === 'retry') {
+            setDeepReasoning('');
+            setDeepContent('');
+            setDeepError(null);
+          } else if (evt === 'reasoning' && d.text) setDeepReasoning((p) => p + d.text);
           else if (evt === 'content' && d.text) setDeepContent((p) => p + d.text);
           else if (evt === 'done' && d.question) {
             updateCurrentQuestion(d.question);
@@ -1014,17 +1018,17 @@ export function StudyPage() {
                 type="button"
                 disabled={index === 0}
                 onClick={() => goToIndex(index - 1)}
-                className="tiyan-btn tiyan-btn-ghost px-4 py-2 text-sm"
+                className="tiyan-btn tiyan-btn-ghost px-4 py-2 text-sm shrink-0 whitespace-nowrap"
               >
                 <ArrowLeft className="h-4 w-4" /> 上一题
               </button>
-              <span className="hidden sm:inline text-[11px] text-[var(--text-faint)]">
+              <span className="hidden xl:inline text-[11px] text-[var(--text-faint)] text-center">
                 快捷键：1–6 选答 · ←/→ 切题 · Space 下一题 · F 收藏 · X 斩题 · I 问 AI
               </span>
               <button
                 type="button"
                 onClick={() => goToIndex(index + 1)}
-                className="tiyan-btn tiyan-btn-primary px-5 py-2 text-sm"
+                className="tiyan-btn tiyan-btn-primary px-5 py-2 text-sm shrink-0 whitespace-nowrap"
               >
                 {index === questions.length - 1 ? '完成本轮' : '下一题'} <ArrowRight className="h-4 w-4" />
               </button>

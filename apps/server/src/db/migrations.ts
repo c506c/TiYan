@@ -244,6 +244,13 @@ const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: '002_generate_jobs_completed_ids',
+    sql: `
+      ALTER TABLE generate_jobs ADD COLUMN completed_ids_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];
 
 export function runMigrations(db: AppDb): number {

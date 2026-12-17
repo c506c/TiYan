@@ -6,6 +6,15 @@ import { ImageLightbox } from '../components/ImageLightbox';
 import { RichText } from '../components/RichText';
 import { api } from '../lib/api';
 
+const TYPE_ZH: Record<string, string> = {
+  SINGLE: '单选题',
+  MULTIPLE: '多选题',
+  JUDGE: '判断题',
+  FILL: '填空题',
+  SHORT_ANSWER: '简答题',
+  TERM: '名词解释',
+};
+
 export function SingleQuestionPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -62,8 +71,8 @@ export function SingleQuestionPage() {
       <article className="tiyan-card p-6 sm:p-8 space-y-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-faint)]">
           <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold">
-            {q.type}
-            {q.subtype ? ` · ${q.subtype}` : ''}
+            {TYPE_ZH[q.type] ?? q.type}
+            {q.subtype ? ` · ${q.subtype}型` : ''}
           </span>
           {q.chapter && <span>{q.chapter}</span>}
           {q.sourcePage != null && <span>原文第 {q.sourcePage} 页</span>}

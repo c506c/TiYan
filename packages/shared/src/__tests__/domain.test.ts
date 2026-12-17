@@ -309,4 +309,38 @@ describe('DeepSeek Beijing peak/off-peak pricing & sample bank', () => {
     expect(bank.questions.some((q) => q.subtype === 'A3' && !!q.sharedStem)).toBe(true);
     expect(bank.questions.some((q) => q.stem.includes('$') || (q.analysis ?? '').includes('$'))).toBe(true);
   });
+
+  it('accepts null optional array/boolean fields in ShuaBankFileSchema and scopes A3/B shuffle by bankId', () => {
+    const parsed = ShuaBankFileSchema.parse({
+      name: '含null字段题库',
+      pinned: null,
+      archived: null,
+      questions: [
+        {
+          stem: '测试题',
+          type: 'SINGLE',
+          options: null,
+          sharedOptions: null,
+          notes: null,
+          images: null,
+          dissent: null,
+          askChat: null,
+          aiGenerated: null,
+        },
+      ],
+    });
+    expect(parsed.questions[0].options).toEqual([]);
+    expect(parsed.questions[0].images).toEqual([]);
+
+    // Two distinct banks both using caseGroupId='case-1' must NOT merge into one 4-item block
+    const multiBankItems = [
+      { id: 1, bankId: 10, caseGroupId: 'case-1' },
+      { id: 2, bankId: 10, caseGroupId: 'case-1' },
+      { id: 3, bankId: 20, caseGroupId: 'case-1' },
+      { id: 4, bankId: 20, caseGroupId: 'case-1' },
+    ];
+    const sampled = sampleCaseAtomic(multiBankItems, 2, () => 0.1);
+    expect(sampled).toHaveLength(2);
+    expect(new Set(sampled.map((x) => x.bankId)).size).toBe(1);
+  });
 });

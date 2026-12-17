@@ -19,8 +19,15 @@ export function StatsPage() {
   const handleRebrushDay = async (dayKey: string) => {
     const { questionIds } = await api.getDayWrongIds(dayKey);
     if (questionIds.length === 0) return;
-    const firstBankId = stats?.bankStats[0]?.bankId ?? 1;
-    navigate(`/study/${firstBankId}/SEQUENTIAL`, {
+    let targetBankId = stats?.bankStats[0]?.bankId ?? null;
+    try {
+      const firstQ = await api.getQuestion(questionIds[0]);
+      if (firstQ?.bankId) targetBankId = firstQ.bankId;
+    } catch {
+      // Fallback to first valid bank in stats
+    }
+    if (!targetBankId) return;
+    navigate(`/study/${targetBankId}/SEQUENTIAL`, {
       state: { filter: { questionIds }, isRebrush: true },
     });
   };

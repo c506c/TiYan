@@ -40,8 +40,12 @@ export function createStudyRoutes(deps: { studyRepo: StudyRepo }) {
   app.post('/session', async (c) => {
     const body = sessionSchema.safeParse(await c.req.json());
     if (!body.success) return c.json({ error: body.error.message }, 400);
-    const session = deps.studyRepo.startOrResumeSession(c.get('ownerId'), body.data);
-    return c.json(session);
+    try {
+      const session = deps.studyRepo.startOrResumeSession(c.get('ownerId'), body.data);
+      return c.json(session);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
   });
 
   app.post('/cursor', async (c) => {

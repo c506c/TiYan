@@ -256,5 +256,46 @@ describe('Archive (.json/.qbk), docx extraction, and resumable import pipeline',
     expect(ocrPagesCalled).toEqual([1, 2]);
     expect(worker.getJob('local', visionJob.id)!.stage).toBe('PREVIEW');
     expect(worker.getPreview('local', visionJob.id)!.questions).toHaveLength(2);
+
+    // Critical #3: committing twice must be idempotent/rejected, and Stage-0 resume during Stage-1 must NOT duplicate OCR text, and OCR errors mark FAILED instead of hanging
+    const firstCommit = worker.commitJob('local', visionJob.id, {});
+    expect(firstCommit.addedCount).toBe(2);
+    expect(() => worker.commitJob('local', visionJob.id, {})).toThrow(/已完成/);
+
+    // Stage-0 completes, Stage-1 pauses, then resumes -> rawText must NOT duplicate Stage-0 text
+    const hybridJob = worker.createScannedJob('local', { bankName: '防重拼测试', sourceMode: 'AI' });
+    worker.addScannedPage('local', hybridJob.id, 1, Buffer.from([1, 2]), 'image/jpeg');
+    let chunkCalls = 0;
+    await worker.runJob('local', hybridJob.id, {
+      visionOcrPage: async () => ({ text: '1. 唯一识图题\nA. 甲\nB. 乙\n答案：A' }),
+      llmParseChunk: async () => {
+        chunkCalls++;
+        worker.pauseJob(hybridJob.id);
+        return { questions: [] }; // 0-question chunk must also be checkpointed!
+      },
+    });
+    expect(worker.getJob('local', hybridJob.id)!.stage).toBe('PAUSED');
+    await worker.runJob('local', hybridJob.id, {
+      visionOcrPage: async () => {
+        throw new Error('should not re-run completed OCR page');
+      },
+      llmParseChunk: async (ch) => {
+        chunkCalls++;
+        expect(ch.text.match(/唯一识图题/g)?.length).toBe(1);
+        return { questions: [] };
+      },
+    });
+    expect(chunkCalls).toBe(1); // 0-question chunk 0 was checkpointed so NOT re-called!
+
+    // OCR network error cleanly transitions job to FAILED with errorMessage
+    const failJob = worker.createScannedJob('local', { bankName: '失败测试', sourceMode: 'OFFLINE' });
+    worker.addScannedPage('local', failJob.id, 1, Buffer.from([1, 2]), 'image/jpeg');
+    const failed = await worker.runJob('local', failJob.id, {
+      visionOcrPage: async () => {
+        throw new Error('Vision API 503');
+      },
+    });
+    expect(failed.stage).toBe('FAILED');
+    expect(failed.errorMessage).toContain('Vision API 503');
   });
 });

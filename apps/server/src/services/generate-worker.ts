@@ -116,13 +116,13 @@ export class GenerateWorker {
     return all;
   }
 
-  private upsertJob(ownerId: string, job: GenerateJobDto) {
+  private upsertJob(ownerId: string, job: GenerateJobDto, completedIds: number[] = []) {
     this.db
       .prepare(
         `INSERT INTO generate_jobs
          (owner_id, bank_id, stage, scope, chapters_json, concurrency, reasoning_effort, use_three_ministries,
-          total, done, ok, fail, cache_hit_tokens, cache_miss_tokens, output_tokens, message, error_message, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          total, done, ok, fail, cache_hit_tokens, cache_miss_tokens, output_tokens, completed_ids_json, message, error_message, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (owner_id, bank_id) DO UPDATE SET
            stage = excluded.stage,
            scope = excluded.scope,
@@ -137,6 +137,7 @@ export class GenerateWorker {
            cache_hit_tokens = excluded.cache_hit_tokens,
            cache_miss_tokens = excluded.cache_miss_tokens,
            output_tokens = excluded.output_tokens,
+           completed_ids_json = excluded.completed_ids_json,
            message = excluded.message,
            error_message = excluded.error_message,
            updated_at = excluded.updated_at`,
@@ -157,6 +158,7 @@ export class GenerateWorker {
         job.cacheHitTokens,
         job.cacheMissTokens,
         job.outputTokens,
+        JSON.stringify(completedIds),
         job.message,
         job.errorMessage,
         job.updatedAt,
@@ -175,6 +177,14 @@ export class GenerateWorker {
       useThreeMinistries?: boolean;
     },
   ): Promise<GenerateJobDto> {
+    // Verify bank ownership and disallow virtual groups
+    const bankRow = this.db
+      .prepare('SELECT id, is_group FROM banks WHERE owner_id = ? AND id = ?')
+      .get(ownerId, input.bankId) as { id: number; is_group: number } | undefined;
+    if (!bankRow || bankRow.is_group) {
+      throw new Error('题库不存在或无法对合集直接批量生成');
+    }
+
     const k = this.keyOf(ownerId, input.bankId);
     if (this.runningKeys.has(k)) {
       return this.getJob(ownerId, input.bankId)!;
@@ -184,12 +194,52 @@ export class GenerateWorker {
     this.runningKeys.add(k);
 
     const chapters = input.chapters ?? [];
-    const concurrency = Math.max(1, Math.min(6, input.concurrency ?? 3));
+    const rawConc = Number(input.concurrency ?? 3);
+    const concurrency = Math.max(1, Math.min(6, Number.isFinite(rawConc) ? Math.floor(rawConc) : 3));
     const isMinimal = input.scope === 'MINIMAL';
     const reasoningEffort: ReasoningEffort = isMinimal ? 'off' : input.reasoningEffort ?? 'low';
     const useThreeMinistries = isMinimal ? false : Boolean(input.useThreeMinistries);
 
-    const targets = this.selectTargetQuestions(ownerId, input.bankId, input.scope, chapters);
+    // Check if we are resuming a PAUSED job with matching scope + chapters
+    const prevRow = this.db
+      .prepare('SELECT * FROM generate_jobs WHERE owner_id = ? AND bank_id = ?')
+      .get(ownerId, input.bankId) as Record<string, unknown> | undefined;
+    const prevChapters = prevRow
+      ? (JSON.parse(String(prevRow.chapters_json || '[]')) as string[])
+      : [];
+    const sameChapters =
+      [...prevChapters].sort().join('\u0000') === [...chapters].sort().join('\u0000');
+    const isResumePaused =
+      Boolean(prevRow) &&
+      String(prevRow!.stage) === 'PAUSED' &&
+      String(prevRow!.scope) === input.scope &&
+      sameChapters;
+
+    const completedIds = new Set<number>();
+    if (isResumePaused && prevRow?.completed_ids_json) {
+      try {
+        const arr = JSON.parse(String(prevRow.completed_ids_json));
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            if (typeof id === 'number') completedIds.add(id);
+          }
+        }
+      } catch {
+        // ignore malformed checkpoint
+      }
+    }
+
+    const allTargets = this.selectTargetQuestions(ownerId, input.bankId, input.scope, chapters);
+    const targets = isResumePaused
+      ? allTargets.filter((q) => !completedIds.has(q.id))
+      : allTargets;
+
+    const priorDone = isResumePaused ? Number(prevRow!.done ?? completedIds.size) : 0;
+    const priorOk = isResumePaused ? Number(prevRow!.ok ?? completedIds.size) : 0;
+    const priorFail = isResumePaused ? Number(prevRow!.fail ?? 0) : 0;
+    const priorTotal = isResumePaused
+      ? Math.max(Number(prevRow!.total ?? 0), priorDone + targets.length)
+      : targets.length;
 
     const state: GenerateJobDto = {
       bankId: input.bankId,
@@ -199,22 +249,24 @@ export class GenerateWorker {
       concurrency,
       reasoningEffort,
       useThreeMinistries,
-      total: targets.length,
-      done: 0,
-      ok: 0,
-      fail: 0,
-      cacheHitTokens: 0,
-      cacheMissTokens: 0,
-      outputTokens: 0,
+      total: priorTotal,
+      done: priorDone,
+      ok: priorOk,
+      fail: priorFail,
+      cacheHitTokens: isResumePaused ? Number(prevRow!.cache_hit_tokens ?? 0) : 0,
+      cacheMissTokens: isResumePaused ? Number(prevRow!.cache_miss_tokens ?? 0) : 0,
+      outputTokens: isResumePaused ? Number(prevRow!.output_tokens ?? 0) : 0,
       message:
         targets.length === 0
           ? '所选范围内所有题目均已完成，无需重复生成'
-          : `开始批量生成，共 ${targets.length} 题（每批 ${BATCH_SIZE} 题）`,
+          : isResumePaused
+            ? `从断点继续批量生成，剩余 ${targets.length} 题（已完成 ${priorDone} 题）`
+            : `开始批量生成，共 ${targets.length} 题（每批 ${BATCH_SIZE} 题）`,
       errorMessage: null,
       updatedAt: Date.now(),
     };
 
-    this.upsertJob(ownerId, state);
+    this.upsertJob(ownerId, state, [...completedIds]);
     if (targets.length === 0) {
       this.runningKeys.delete(k);
       return state;
@@ -250,6 +302,7 @@ export class GenerateWorker {
                 minimalSolved: isMinimal,
                 deepSolved: false,
               });
+              completedIds.add(q.id);
               state.ok++;
             } else {
               state.fail++;
@@ -258,14 +311,14 @@ export class GenerateWorker {
           }
           state.message = `已完成 ${state.done}/${state.total} 题（成功 ${state.ok}，失败 ${state.fail}）`;
           state.updatedAt = Date.now();
-          this.upsertJob(ownerId, state);
+          this.upsertJob(ownerId, state, [...completedIds]);
         } catch (err) {
           state.fail += batch.length;
           state.done += batch.length;
           state.errorMessage = (err as Error).message;
           state.message = `批次异常：${(err as Error).message}`;
           state.updatedAt = Date.now();
-          this.upsertJob(ownerId, state);
+          this.upsertJob(ownerId, state, [...completedIds]);
         }
       };
 
@@ -296,7 +349,7 @@ export class GenerateWorker {
         state.message = `生成完成：成功 ${state.ok} 题，失败 ${state.fail} 题`;
       }
       state.updatedAt = Date.now();
-      this.upsertJob(ownerId, state);
+      this.upsertJob(ownerId, state, state.stage === 'PAUSED' ? [...completedIds] : []);
       return state;
     } finally {
       this.runningKeys.delete(k);

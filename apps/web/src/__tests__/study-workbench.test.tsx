@@ -112,9 +112,13 @@ describe('Split-desk Study Workbench interactions', () => {
 
     await screen.findByText('键盘快捷键测试题');
 
-    // Press "1" -> submits option A
+    // Press "1" -> submits option A with deferMastered=false so wrongbook rebrush marks mastered!
     fireEvent.keyDown(window, { key: '1' });
-    await waitFor(() => expect(submitSpy).toHaveBeenCalledWith(expect.objectContaining({ questionId: 1, userAnswer: 'A' })));
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ questionId: 1, userAnswer: 'A', deferMastered: false }),
+      ),
+    );
 
     // Conflict banner shows dual answers + adopt AI button
     const adoptBtns = await screen.findAllByRole('button', { name: /采纳 AI 答案/ });
@@ -157,5 +161,57 @@ describe('Split-desk Study Workbench interactions', () => {
     // Late chunk from q1 arrives -> must NOT bleed into q2
     capturedOnEvent!('content', { text: '来自Q1的串题内容' });
     expect(screen.queryByText(/来自Q1的串题内容/)).toBeNull();
+  });
+
+  it('sends deferMastered=false during wrongbook rebrush so correct answers immediately graduate to mastered', async () => {
+    const q1 = makeQuestion({ id: 9, stem: '错题重刷测试题', answer: 'A' });
+    vi.spyOn(api, 'startStudySession').mockResolvedValue({
+      roundId: 'r-rebrush',
+      mode: 'SEQUENTIAL',
+      currentIndex: 0,
+      questions: [q1],
+      roundAnswers: {},
+    });
+    vi.spyOn(api, 'getSettings').mockResolvedValue({
+      uiStyle: 'warm_paper',
+      darkMode: 'light',
+      speedSeconds: 2,
+      defaultConcurrency: 3,
+      defaultReasoningEffort: 'low',
+      useThreeMinistries: false,
+      reducedMotion: false,
+      customPrompts: {},
+      defaultPrompts: {},
+    });
+    const submitSpy = vi.spyOn(api, 'submitAnswer').mockResolvedValue({
+      isCorrect: true,
+      correctKnown: true,
+      correctAnswer: 'A',
+      wrongbookState: { mastered: true, rebrushFailed: false },
+    });
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          { pathname: '/study/10/SEQUENTIAL', state: { filter: { questionIds: [9] }, isRebrush: true } },
+        ]}
+      >
+        <Routes>
+          <Route path="/study/:bankId/:mode" element={<StudyPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText(/错题重刷测试题/);
+    fireEvent.keyDown(window, { key: '1' });
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          questionId: 9,
+          isRebrush: true,
+          deferMastered: false,
+        }),
+      ),
+    );
   });
 });

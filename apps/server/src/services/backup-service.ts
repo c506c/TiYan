@@ -212,6 +212,114 @@ export class BackupService {
         qIdMap.set(Number(q.id), Number(res.lastInsertRowid));
       }
 
+      const remapIdList = (raw: unknown, idMap: Map<number, number>): number[] => {
+        try {
+          const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (!Array.isArray(arr)) return [];
+          return arr
+            .map((v) => idMap.get(Number(v)))
+            .filter((v): v is number => v !== undefined);
+        } catch {
+          return [];
+        }
+      };
+
+      const remapFilterJson = (raw: unknown): string => {
+        try {
+          const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (!obj || typeof obj !== 'object') return '{}';
+          const copy = { ...(obj as Record<string, unknown>) };
+          if (Array.isArray(copy.bankIds)) {
+            copy.bankIds = remapIdList(copy.bankIds, bankIdMap);
+          }
+          if (Array.isArray(copy.questionIds)) {
+            copy.questionIds = remapIdList(copy.questionIds, qIdMap);
+          }
+          return JSON.stringify(copy);
+        } catch {
+          return '{}';
+        }
+      };
+
+      const insProgress = db.prepare(
+        `INSERT INTO study_progress
+         (owner_id, bank_id, mode, filter_hash, filter_json, current_index, round_id, locked_question_ids_json, random_order_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const sp of payload.study_progress ?? []) {
+        const nb = bankIdMap.get(Number(sp.bank_id));
+        if (!nb) continue;
+        const lockedIds = remapIdList(sp.locked_question_ids_json, qIdMap);
+        const randomOrder =
+          sp.random_order_json != null
+            ? JSON.stringify(remapIdList(sp.random_order_json, qIdMap))
+            : null;
+        insProgress.run(
+          ownerId,
+          nb,
+          String(sp.mode ?? 'SEQUENTIAL'),
+          String(sp.filter_hash ?? ''),
+          remapFilterJson(sp.filter_json),
+          Number(sp.current_index ?? 0),
+          String(sp.round_id ?? ''),
+          JSON.stringify(lockedIds),
+          randomOrder,
+          Number(sp.updated_at ?? Date.now()),
+        );
+      }
+
+      const runIdMap = new Map<string, string>();
+      const insExam = db.prepare(
+        `INSERT INTO exam_runs
+         (id, owner_id, bank_id, bank_name, filter_json, question_ids_json, answers_json, status,
+          total_count, graded_count, correct_count, score, duration_ms, created_at, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const ex of payload.exam_runs ?? []) {
+        const nb = bankIdMap.get(Number(ex.bank_id));
+        if (!nb) continue;
+        const oldRunId = String(ex.id ?? '');
+        if (!oldRunId) continue;
+        const collision = db
+          .prepare('SELECT 1 FROM exam_runs WHERE id = ?')
+          .get(oldRunId);
+        const newRunId = collision ? crypto.randomUUID() : oldRunId;
+        runIdMap.set(oldRunId, newRunId);
+        const remappedQIds = remapIdList(ex.question_ids_json, qIdMap);
+        const remappedAnswers: Record<string, string> = {};
+        try {
+          const parsedAns =
+            typeof ex.answers_json === 'string'
+              ? JSON.parse(ex.answers_json)
+              : ex.answers_json;
+          if (parsedAns && typeof parsedAns === 'object') {
+            for (const [k, v] of Object.entries(parsedAns as Record<string, unknown>)) {
+              const nq = qIdMap.get(Number(k));
+              if (nq !== undefined) remappedAnswers[String(nq)] = String(v ?? '');
+            }
+          }
+        } catch {
+          // ignore malformed answers_json
+        }
+        insExam.run(
+          newRunId,
+          ownerId,
+          nb,
+          String(ex.bank_name ?? ''),
+          remapFilterJson(ex.filter_json),
+          JSON.stringify(remappedQIds),
+          JSON.stringify(remappedAnswers),
+          String(ex.status ?? 'IN_PROGRESS'),
+          Number(ex.total_count ?? remappedQIds.length),
+          Number(ex.graded_count ?? 0),
+          Number(ex.correct_count ?? 0),
+          Number(ex.score ?? 0),
+          Number(ex.duration_ms ?? 0),
+          Number(ex.created_at ?? Date.now()),
+          ex.submitted_at != null ? Number(ex.submitted_at) : null,
+        );
+      }
+
       const insAttempt = db.prepare(
         `INSERT INTO attempt_records
          (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at)
@@ -221,6 +329,8 @@ export class BackupService {
         const nb = bankIdMap.get(Number(a.bank_id));
         const nq = qIdMap.get(Number(a.question_id));
         if (!nb || !nq) continue;
+        const oldRun = (a.run_id as string | null) ?? null;
+        const mappedRun = oldRun ? runIdMap.get(oldRun) ?? oldRun : null;
         insAttempt.run(
           ownerId,
           nb,
@@ -230,7 +340,7 @@ export class BackupService {
           Number(a.correct ?? 0),
           Number(a.correct_known ?? 1),
           Number(a.self_rated ?? 0),
-          (a.run_id as string | null) ?? null,
+          mappedRun,
           Number(a.duration_ms ?? 0),
           Number(a.answered_at ?? Date.now()),
         );

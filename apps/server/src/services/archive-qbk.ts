@@ -176,13 +176,28 @@ export async function parseBankArchive(
     rawJsonText = bytes.toString('utf-8');
   }
 
+  // Strip UTF-8 BOM if present (common on Windows editors)
+  rawJsonText = rawJsonText.replace(/^\uFEFF/, '').trim();
   const rawObj = JSON.parse(rawJsonText);
-  // Tolerate bare array of questions or ShuaBankFile envelope
+  const fallbackName = path.basename(filename, path.extname(filename)).trim() || '导入题库';
+  // Tolerate bare array of questions or ShuaBankFile envelope (including blank/null name)
   const normalizedObj = Array.isArray(rawObj)
-    ? { name: path.basename(filename, path.extname(filename)) || '导入题库', questions: rawObj }
-    : rawObj;
+    ? { name: fallbackName, questions: rawObj }
+    : rawObj && typeof rawObj === 'object'
+      ? {
+          ...(rawObj as Record<string, unknown>),
+          name:
+            typeof (rawObj as Record<string, unknown>).name === 'string' &&
+            String((rawObj as Record<string, unknown>).name).trim()
+              ? String((rawObj as Record<string, unknown>).name).trim()
+              : fallbackName,
+        }
+      : rawObj;
 
   const bank = ShuaBankFileSchema.parse(normalizedObj);
+  if (!bank.name.trim()) {
+    bank.name = fallbackName;
+  }
 
   // Sanitize image references on every question against traversal & missing images
   bank.questions = bank.questions.map((q) => ({
