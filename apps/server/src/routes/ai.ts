@@ -1,0 +1,177 @@
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { ReasoningEffortSchema, type ChatTurn } from '@tiyan/shared';
+import { z } from 'zod';
+import type { AppDb } from '../db/database.js';
+import type { AppVariables } from '../middleware/auth-context.js';
+import type { ProviderRepo } from '../repos/provider-repo.js';
+import type { QuestionRepo } from '../repos/question-repo.js';
+import type { ChatMessage, LlmClient } from '../services/llm-client.js';
+import { getEffectivePrompt } from '../services/prompts.js';
+import { formatCompactQuestion, type ThreeMinistriesService } from '../services/three-ministries.js';
+
+export function createAiRoutes(deps: {
+  db: AppDb;
+  llmClient: LlmClient;
+  providerRepo: ProviderRepo;
+  questionRepo: QuestionRepo;
+  threeMinistries: ThreeMinistriesService;
+}) {
+  const app = new Hono<{ Variables: AppVariables }>();
+
+  app.get('/usage', (c) => {
+    const days = Number(c.req.query('days') ?? 7) === 30 ? 30 : 7;
+    return c.json(deps.providerRepo.getUsageSummary(c.get('ownerId'), days));
+  });
+
+  app.post('/conflict/:questionId/resolve', async (c) => {
+    const ownerId = c.get('ownerId');
+    const qid = Number(c.req.param('questionId'));
+    const body = z.object({ choice: z.enum(['original', 'ai']) }).safeParse(await c.req.json());
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+
+    const q = deps.questionRepo.getById(ownerId, qid);
+    if (!q) return c.json({ error: '题目不存在' }, 404);
+
+    const chosenAnswer =
+      body.data.choice === 'ai'
+        ? q.aiAnswer ?? q.answer
+        : q.originalAnswer ?? q.answer;
+
+    const updated = deps.questionRepo.updateQuestion(ownerId, qid, {
+      answer: chosenAnswer,
+      originalAnswer: null,
+      answerVerified: true,
+    });
+    return c.json(updated);
+  });
+
+  app.post('/deep-solve/:questionId', async (c) => {
+    const ownerId = c.get('ownerId');
+    const qid = Number(c.req.param('questionId'));
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsed = z
+      .object({
+        reasoningEffort: ReasoningEffortSchema.default('low'),
+        useThreeMinistries: z.boolean().default(false),
+      })
+      .safeParse(rawBody);
+    const opts = parsed.success ? parsed.data : { reasoningEffort: 'low' as const, useThreeMinistries: false };
+
+    return streamSSE(c, async (stream) => {
+      const controller = new AbortController();
+      stream.onAbort(() => controller.abort());
+      try {
+        await deps.threeMinistries.streamDeepSolve(
+          ownerId,
+          qid,
+          { ...opts, signal: controller.signal },
+          async (evt) => {
+            await stream.writeSSE({ event: evt.event, data: JSON.stringify(evt.data) });
+          },
+        );
+      } catch (err) {
+        await stream.writeSSE({
+          event: 'error',
+          data: JSON.stringify({ error: (err as Error).message }),
+        });
+      }
+    });
+  });
+
+  app.post('/ask/:questionId', async (c) => {
+    const ownerId = c.get('ownerId');
+    const qid = Number(c.req.param('questionId'));
+    const body = z
+      .object({
+        message: z.string().min(1),
+        userAnswer: z.string().optional(),
+      })
+      .safeParse(await c.req.json());
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+
+    const q = deps.questionRepo.getById(ownerId, qid);
+    if (!q) return c.json({ error: '题目不存在' }, 404);
+
+    const { primary } = deps.providerRepo.getPrimaryAndSecondaries(ownerId);
+    if (!primary) return c.json({ error: '尚未配置 AI 模型，请先到设置页添加' }, 400);
+
+    // Persist user message immediately so history survives reload/cancel
+    const userTurn: ChatTurn = {
+      role: 'user',
+      content: body.data.message.trim(),
+      createdAt: Date.now(),
+    };
+    const historyAfterUser = [...q.askChat, userTurn];
+    deps.questionRepo.updateAskChat(ownerId, qid, historyAfterUser);
+
+    const contextBlock = [
+      formatCompactQuestion(q),
+      q.answer ? `参考答案：${q.answer}` : '参考答案：（暂无）',
+      q.analysis ? `现有解析：${q.analysis}` : '',
+      body.data.userAnswer ? `我的作答：${body.data.userAnswer}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const messages: ChatMessage[] = [
+      { role: 'system', content: `${getEffectivePrompt(deps.db, ownerId, 'ASK')}\n\n当前题目信息：\n${contextBlock}` },
+      ...historyAfterUser.map((t) => ({ role: t.role, content: t.content })),
+    ];
+
+    return streamSSE(c, async (stream) => {
+      const controller = new AbortController();
+      let aborted = false;
+      stream.onAbort(() => {
+        aborted = true;
+        controller.abort();
+      });
+
+      try {
+        const res = await deps.llmClient.chatStream(
+          primary,
+          {
+            messages,
+            maxTokens: 1600,
+            reasoningEffort: 'low',
+            signal: controller.signal,
+          },
+          async (delta) => {
+            await stream.writeSSE({ event: delta.type, data: JSON.stringify({ text: delta.text }) });
+          },
+        );
+        deps.providerRepo.recordUsage(ownerId, primary, 'ask_ai', res.usage);
+
+        if (!aborted && res.content.trim()) {
+          const assistantTurn: ChatTurn = {
+            role: 'assistant',
+            content: res.content.trim(),
+            createdAt: Date.now(),
+          };
+          const fullChat = [...historyAfterUser, assistantTurn];
+          deps.questionRepo.updateAskChat(ownerId, qid, fullChat);
+          await stream.writeSSE({
+            event: 'done',
+            data: JSON.stringify({ chat: fullChat, usage: res.usage }),
+          });
+        }
+      } catch (err) {
+        if (!aborted) {
+          await stream.writeSSE({
+            event: 'error',
+            data: JSON.stringify({ error: (err as Error).message }),
+          });
+        }
+      }
+    });
+  });
+
+  app.delete('/ask/:questionId', (c) => {
+    const ownerId = c.get('ownerId');
+    const qid = Number(c.req.param('questionId'));
+    deps.questionRepo.updateAskChat(ownerId, qid, []);
+    return c.json({ ok: true });
+  });
+
+  return app;
+}

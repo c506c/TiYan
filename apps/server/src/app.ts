@@ -6,19 +6,26 @@ import type { AppDb } from './db/database.js';
 import { authContextMiddleware, type AppVariables } from './middleware/auth-context.js';
 import { BankRepo } from './repos/bank-repo.js';
 import { ExamRepo } from './repos/exam-repo.js';
+import { ProviderRepo } from './repos/provider-repo.js';
 import { QuestionRepo } from './repos/question-repo.js';
 import { StatsRepo } from './repos/stats-repo.js';
 import { StudyRepo } from './repos/study-repo.js';
+import { createAiRoutes } from './routes/ai.js';
 import { createBankRoutes } from './routes/banks.js';
 import { createExamRoutes } from './routes/exams.js';
 import { createImageRoutes } from './routes/images.js';
 import { createImportRoutes } from './routes/imports.js';
+import { createProviderRoutes } from './routes/providers.js';
 import { createQuestionRoutes } from './routes/questions.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createStudyRoutes } from './routes/study.js';
 import { createWrongbookRoutes } from './routes/wrongbook.js';
 import { exportBankArchive } from './services/archive-qbk.js';
-import { ImportWorker } from './services/import-worker.js';
+import { ImportWorker, type RunImportOptions } from './services/import-worker.js';
+import { extractJsonFromText, LlmClient } from './services/llm-client.js';
+import { getEffectivePrompt } from './services/prompts.js';
+import { ThreeMinistriesService } from './services/three-ministries.js';
+import type { ParsedQuestion } from '@tiyan/shared';
 
 export interface AppDeps {
   db: AppDb;
@@ -49,7 +56,81 @@ export function createApp(deps: AppDeps) {
   const studyRepo = new StudyRepo(deps.db, bankRepo, questionRepo);
   const examRepo = new ExamRepo(deps.db, bankRepo, questionRepo, studyRepo);
   const statsRepo = new StatsRepo(deps.db);
+  const providerRepo = new ProviderRepo(deps.db);
+  const llmClient = new LlmClient();
+  const threeMinistries = new ThreeMinistriesService(deps.db, llmClient, providerRepo, questionRepo);
   const importWorker = new ImportWorker(deps.db, deps.config, bankRepo, questionRepo);
+
+  const getAiRunners = async (ownerId: string): Promise<RunImportOptions> => {
+    const { primary } = providerRepo.getPrimaryAndSecondaries(ownerId);
+    const vision = providerRepo.getVisionProvider(ownerId);
+    const runners: RunImportOptions = {};
+
+    if (primary) {
+      const parsePrompt = getEffectivePrompt(deps.db, ownerId, 'PARSE');
+      runners.llmParseChunk = async (chunk, onStream) => {
+        const res = await llmClient.chat(primary, {
+          messages: [
+            { role: 'system', content: parsePrompt },
+            { role: 'user', content: chunk.text },
+          ],
+          jsonMode: true,
+          maxTokens: 4096,
+          reasoningEffort: 'off', // Hard spec rule: parse always disables thinking
+        });
+        providerRepo.recordUsage(ownerId, primary, 'import_parse', res.usage);
+        onStream?.(res.content);
+        const raw = extractJsonFromText(res.content) as {
+          questions?: Partial<ParsedQuestion>[];
+        };
+        const list = (Array.isArray(raw) ? raw : raw.questions ?? []).map((item) => ({
+          chapter: item.chapter ?? null,
+          type: item.type ?? 'SINGLE',
+          subtype: item.subtype ?? null,
+          caseGroupId: item.caseGroupId ?? null,
+          stem: String(item.stem ?? '').trim(),
+          sourceNumber: item.sourceNumber ?? null,
+          sharedStem: item.sharedStem ?? null,
+          sharedOptions: item.sharedOptions ?? [],
+          options: item.options ?? [],
+          answer: item.answer ?? null,
+          analysis: item.analysis ?? null,
+          sourcePage: item.sourcePage ?? chunk.startPage ?? null,
+          images: item.images ?? [],
+        })) as ParsedQuestion[];
+        return {
+          questions: list.filter((x) => x.stem.length > 0),
+          usage: res.usage,
+          streamPreview: res.content.slice(-300),
+        };
+      };
+    }
+
+    if (vision) {
+      const ocrPrompt = getEffectivePrompt(deps.db, ownerId, 'VISION_OCR');
+      runners.visionOcrPage = async (_pageNum, bytes, mime) => {
+        const b64 = bytes.toString('base64');
+        const res = await llmClient.chat(vision, {
+          messages: [
+            { role: 'system', content: ocrPrompt },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: '请识别并转录此页全部试题文字：' },
+                { type: 'image_url', image_url: { url: `data:${mime};base64,${b64}` } },
+              ],
+            },
+          ],
+          maxTokens: 3000,
+          reasoningEffort: 'off',
+        });
+        providerRepo.recordUsage(ownerId, vision, 'vision_ocr', res.usage);
+        return { text: res.content, usage: res.usage };
+      };
+    }
+
+    return runners;
+  };
 
   app.get('/api/health', (c) => c.json({ ok: true, name: 'TiYan' }));
 
@@ -90,6 +171,18 @@ export function createApp(deps: AppDeps) {
       bankRepo,
       questionRepo,
       config: deps.config,
+      getAiRunners,
+    }),
+  );
+  app.route('/api/providers', createProviderRoutes({ providerRepo, llmClient }));
+  app.route(
+    '/api/ai',
+    createAiRoutes({
+      db: deps.db,
+      llmClient,
+      providerRepo,
+      questionRepo,
+      threeMinistries,
     }),
   );
 
