@@ -60,7 +60,7 @@ export function createImageRoutes(deps: { config: AppConfig }) {
     const ext = path.extname(safe).toLowerCase();
     const contentType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
     const bytes = fs.readFileSync(resolvedFile);
-    return new Response(bytes, {
+    return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {
         'Content-Type': contentType,

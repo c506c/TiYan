@@ -11,16 +11,21 @@ import { QuestionRepo } from './repos/question-repo.js';
 import { StatsRepo } from './repos/stats-repo.js';
 import { StudyRepo } from './repos/study-repo.js';
 import { createAiRoutes } from './routes/ai.js';
+import { createBackupRoutes } from './routes/backup.js';
 import { createBankRoutes } from './routes/banks.js';
 import { createExamRoutes } from './routes/exams.js';
+import { createGenerateRoutes } from './routes/generate.js';
 import { createImageRoutes } from './routes/images.js';
 import { createImportRoutes } from './routes/imports.js';
 import { createProviderRoutes } from './routes/providers.js';
 import { createQuestionRoutes } from './routes/questions.js';
+import { createSettingsRoutes } from './routes/settings.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createStudyRoutes } from './routes/study.js';
 import { createWrongbookRoutes } from './routes/wrongbook.js';
 import { exportBankArchive } from './services/archive-qbk.js';
+import { BackupService } from './services/backup-service.js';
+import { GenerateWorker } from './services/generate-worker.js';
 import { ImportWorker, type RunImportOptions } from './services/import-worker.js';
 import { extractJsonFromText, LlmClient } from './services/llm-client.js';
 import { getEffectivePrompt } from './services/prompts.js';
@@ -60,6 +65,8 @@ export function createApp(deps: AppDeps) {
   const llmClient = new LlmClient();
   const threeMinistries = new ThreeMinistriesService(deps.db, llmClient, providerRepo, questionRepo);
   const importWorker = new ImportWorker(deps.db, deps.config, bankRepo, questionRepo);
+  const generateWorker = new GenerateWorker(deps.db, questionRepo, threeMinistries);
+  const backupService = new BackupService();
 
   const getAiRunners = async (ownerId: string): Promise<RunImportOptions> => {
     const { primary } = providerRepo.getPrimaryAndSecondaries(ownerId);
@@ -145,7 +152,7 @@ export function createApp(deps: AppDeps) {
         deps.config.imagesDir,
         { includeAiGenerated },
       );
-      return new Response(exported.bytes, {
+      return new Response(new Uint8Array(exported.bytes), {
         status: 200,
         headers: {
           'Content-Type': exported.contentType,
@@ -185,6 +192,9 @@ export function createApp(deps: AppDeps) {
       threeMinistries,
     }),
   );
+  app.route('/api/generate', createGenerateRoutes({ worker: generateWorker }));
+  app.route('/api/settings', createSettingsRoutes({ db: deps.db }));
+  app.route('/api/backup', createBackupRoutes({ db: deps.db, config: deps.config, backupService }));
 
   app.get('/api/search', (c) => {
     const q = c.req.query('q') ?? '';
@@ -209,7 +219,7 @@ export function createApp(deps: AppDeps) {
     }
     if (!fs.existsSync(target)) return c.text('Not Found', 404);
     const ext = path.extname(target).toLowerCase();
-    return new Response(fs.readFileSync(target), {
+    return new Response(new Uint8Array(fs.readFileSync(target)), {
       status: 200,
       headers: { 'Content-Type': STATIC_MIME[ext] ?? 'application/octet-stream' },
     });

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { estimateDeepSeekCostCny } from '@tiyan/shared';
 import type { AppDb } from '../db/database.js';
-import type { LlmProviderRecord } from './llm-client.js';
+import type { LlmProviderRecord } from '../services/llm-client.js';
 
 export interface MaskedProviderDto {
   id: number;

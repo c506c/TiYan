@@ -252,7 +252,7 @@ export class ImportWorker {
     return { ocrTotal: files.length };
   }
 
-  private updateJobDb(ownerId: string, jobId: string, fields: Record<string, unknown>) {
+  private updateJobDb(ownerId: string, jobId: string, fields: Record<string, string | number | null>) {
     const keys = Object.keys(fields);
     if (keys.length === 0) return;
     const setSql = keys.map((k) => `${k} = ?`).join(', ');
