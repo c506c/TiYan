@@ -5,6 +5,7 @@ import { EditorPage } from './pages/EditorPage';
 import { HomePage } from './pages/HomePage';
 import { SearchPage } from './pages/SearchPage';
 import { SingleQuestionPage } from './pages/SingleQuestionPage';
+import { StudyPage } from './pages/StudyPage';
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -21,6 +22,7 @@ export function App() {
         <Route path="/" element={<HomePage />} />
         <Route path="/banks/:id" element={<BankDetailPage />} />
         <Route path="/banks/:id/editor" element={<EditorPage />} />
+        <Route path="/study/:bankId/:mode" element={<StudyPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/questions/:id" element={<SingleQuestionPage />} />
         <Route path="*" element={<Placeholder title="页面构建中" />} />
