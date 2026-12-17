@@ -83,17 +83,27 @@ export function createApp(deps: AppDeps) {
             await new Promise((r) => setTimeout(r, backoffs[attempt]));
           }
           try {
-            const res = await llmClient.chat(primary, {
+            let streamedAcc = '';
+            const reqOpts = {
               messages: [
-                { role: 'system', content: parsePrompt },
-                { role: 'user', content: chunk.text },
+                { role: 'system' as const, content: parsePrompt },
+                { role: 'user' as const, content: chunk.text },
               ],
               jsonMode: true,
               maxTokens: 4096,
-              reasoningEffort: 'off', // Hard spec rule: parse always disables thinking
-            });
+              reasoningEffort: 'off' as const, // Hard spec rule: parse always disables thinking
+            };
+            const res =
+              primary.wireApi === 'responses'
+                ? await llmClient.chatStream(primary, reqOpts, (delta) => {
+                    if (delta.type === 'content') {
+                      streamedAcc += delta.text;
+                      onStream?.(streamedAcc);
+                    }
+                  })
+                : await llmClient.chat(primary, reqOpts);
             providerRepo.recordUsage(ownerId, primary, 'import_parse', res.usage);
-            onStream?.(res.content);
+            if (primary.wireApi !== 'responses') onStream?.(res.content);
             if (res.truncated && !res.content.trim()) {
               throw new Error('HTTP 503: 分块解析响应被截断为空');
             }

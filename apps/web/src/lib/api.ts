@@ -8,6 +8,7 @@ import type {
   StudyFilter,
   StudyMode,
   UiStyleId,
+  WireApi,
 } from '@tiyan/shared';
 import type { ColorMode } from '../theme/themes';
 
@@ -104,6 +105,7 @@ export interface MaskedProviderDto {
   baseUrl: string;
   apiKeyMasked: string;
   model: string;
+  wireApi: WireApi;
   enabled: boolean;
   isPrimary: boolean;
   supportsVision: boolean;
@@ -487,6 +489,7 @@ export const api = {
     baseUrl: string;
     apiKey: string;
     model: string;
+    wireApi?: WireApi;
     enabled?: boolean;
     isPrimary?: boolean;
     supportsVision?: boolean;

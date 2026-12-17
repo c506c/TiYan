@@ -29,6 +29,10 @@ export const ReasoningEffortValues = ['off', 'low', 'high', 'max'] as const;
 export type ReasoningEffort = (typeof ReasoningEffortValues)[number];
 export const ReasoningEffortSchema = z.enum(ReasoningEffortValues);
 
+export const WireApiValues = ['chat_completions', 'responses'] as const;
+export type WireApi = (typeof WireApiValues)[number];
+export const WireApiSchema = z.enum(WireApiValues);
+
 export const UiStyleValues = [
   'warm_paper',
   'e_ink',

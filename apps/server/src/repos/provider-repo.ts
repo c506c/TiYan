@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { estimateDeepSeekCostCny } from '@tiyan/shared';
+import { estimateDeepSeekCostCny, type WireApi } from '@tiyan/shared';
 import type { AppDb } from '../db/database.js';
 import type { LlmProviderRecord } from '../services/llm-client.js';
 
@@ -9,6 +9,7 @@ export interface MaskedProviderDto {
   baseUrl: string;
   apiKeyMasked: string;
   model: string;
+  wireApi: WireApi;
   enabled: boolean;
   isPrimary: boolean;
   supportsVision: boolean;
@@ -30,12 +31,17 @@ interface ProviderRow {
   base_url: string;
   api_key: string;
   model: string;
+  wire_api?: string | null;
   enabled: number;
   is_primary: number;
   supports_vision: number;
   temperature: number | null;
   request_params_json: string | null;
   created_at: number;
+}
+
+function normalizeWireApi(raw?: string | null): WireApi {
+  return raw === 'responses' ? 'responses' : 'chat_completions';
 }
 
 function rowToRecord(r: ProviderRow): LlmProviderRecord {
@@ -46,6 +52,7 @@ function rowToRecord(r: ProviderRow): LlmProviderRecord {
     baseUrl: r.base_url,
     apiKey: r.api_key,
     model: r.model,
+    wireApi: normalizeWireApi(r.wire_api),
     enabled: Boolean(r.enabled),
     isPrimary: Boolean(r.is_primary),
     supportsVision: Boolean(r.supports_vision),
@@ -62,6 +69,7 @@ function recordToMasked(rec: LlmProviderRecord): MaskedProviderDto {
     baseUrl: rec.baseUrl,
     apiKeyMasked: maskApiKey(rec.apiKey),
     model: rec.model,
+    wireApi: rec.wireApi ?? 'chat_completions',
     enabled: rec.enabled,
     isPrimary: rec.isPrimary,
     supportsVision: rec.supportsVision,
@@ -117,6 +125,7 @@ export class ProviderRepo {
       baseUrl: string;
       apiKey: string;
       model: string;
+      wireApi?: WireApi;
       enabled?: boolean;
       isPrimary?: boolean;
       supportsVision?: boolean;
@@ -134,8 +143,8 @@ export class ProviderRepo {
       const res = this.db
         .prepare(
           `INSERT INTO llm_providers
-           (owner_id, name, base_url, api_key, model, enabled, is_primary, supports_vision, temperature, request_params_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (owner_id, name, base_url, api_key, model, wire_api, enabled, is_primary, supports_vision, temperature, request_params_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           ownerId,
@@ -143,6 +152,7 @@ export class ProviderRepo {
           input.baseUrl.trim(),
           input.apiKey.trim(),
           input.model.trim(),
+          normalizeWireApi(input.wireApi),
           input.enabled === false ? 0 : 1,
           input.isPrimary ? 1 : 0,
           input.supportsVision ? 1 : 0,
@@ -163,6 +173,7 @@ export class ProviderRepo {
       baseUrl?: string;
       apiKey?: string;
       model?: string;
+      wireApi?: WireApi;
       enabled?: boolean;
       isPrimary?: boolean;
       supportsVision?: boolean;
@@ -182,7 +193,7 @@ export class ProviderRepo {
       this.db
         .prepare(
           `UPDATE llm_providers
-           SET name = ?, base_url = ?, api_key = ?, model = ?, enabled = ?, is_primary = ?,
+           SET name = ?, base_url = ?, api_key = ?, model = ?, wire_api = ?, enabled = ?, is_primary = ?,
                supports_vision = ?, temperature = ?, request_params_json = ?
            WHERE owner_id = ? AND id = ?`,
         )
@@ -191,6 +202,7 @@ export class ProviderRepo {
           patch.baseUrl !== undefined ? patch.baseUrl.trim() : cur.baseUrl,
           patch.apiKey && patch.apiKey.trim() ? patch.apiKey.trim() : cur.apiKey,
           patch.model !== undefined ? patch.model.trim() : cur.model,
+          patch.wireApi !== undefined ? normalizeWireApi(patch.wireApi) : normalizeWireApi(cur.wireApi),
           patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : cur.enabled ? 1 : 0,
           patch.isPrimary !== undefined ? (patch.isPrimary ? 1 : 0) : cur.isPrimary ? 1 : 0,
           patch.supportsVision !== undefined

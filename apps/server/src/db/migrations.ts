@@ -251,6 +251,13 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE generate_jobs ADD COLUMN completed_ids_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    version: 3,
+    name: '003_providers_wire_api',
+    sql: `
+      ALTER TABLE llm_providers ADD COLUMN wire_api TEXT NOT NULL DEFAULT 'chat_completions';
+    `,
+  },
 ];
 
 export function runMigrations(db: AppDb): number {

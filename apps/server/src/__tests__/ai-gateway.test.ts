@@ -7,7 +7,7 @@ import { createApp } from '../app.js';
 import { ensureDataDirs, loadConfig } from '../config.js';
 import { openDatabase } from '../db/database.js';
 import { runMigrations } from '../db/migrations.js';
-import { extractJsonFromText, normalizeBaseUrl } from '../services/llm-client.js';
+import { extractJsonFromText, normalizeBaseUrl, normalizeEndpoint } from '../services/llm-client.js';
 import { aggregateVerdicts, parseDeepSolveMarkdown } from '../services/three-ministries.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -298,5 +298,179 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
       [],
     );
     expect(agg.answer).toBe('A');
+  });
+
+  it('supports Codex wire_api="responses" with forced SSE streaming, reasoning deltas, cached usage, and 400 format fallback', async () => {
+    expect(normalizeEndpoint('https://api.openai.com', 'responses')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(normalizeEndpoint('https://api.openai.com/v1/', 'responses')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(normalizeEndpoint('https://chatgpt.com/backend-api/codex', 'responses')).toBe(
+      'https://chatgpt.com/backend-api/codex/responses',
+    );
+    expect(normalizeEndpoint('https://proxy.example/v1/chat/completions', 'responses')).toBe(
+      'https://proxy.example/v1/responses',
+    );
+    expect(normalizeEndpoint('https://proxy.example/v1/responses', 'responses')).toBe(
+      'https://proxy.example/v1/responses',
+    );
+
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const baseUrl = await startMockOpenAi(({ url, body }, res) => {
+      seen.push({ url, body });
+      // Strict Codex proxy assertions: MUST hit /v1/responses AND MUST have stream: true
+      if (url !== '/v1/responses' || body.stream !== true) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: { message: 'Codex Responses requires /v1/responses with stream=true' } }));
+        return;
+      }
+      // Simulate Codex relay rejecting text.format json_object on first try
+      const textCfg = body.text as { format?: { type?: string } } | undefined;
+      if (textCfg?.format?.type === 'json_object') {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: text.format json_object' } }));
+        return;
+      }
+
+      const inputStr = JSON.stringify(body.input ?? []);
+      res.setHeader('Content-Type', 'text/event-stream');
+      if (inputStr.includes('Reply with JSON')) {
+        res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{"ok":' })}\n\n`);
+        res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'true}' })}\n\n`);
+        res.write(
+          `event: response.completed\ndata: ${JSON.stringify({
+            type: 'response.completed',
+            response: {
+              status: 'completed',
+              usage: {
+                input_tokens: 120,
+                output_tokens: 18,
+                input_tokens_details: { cached_tokens: 80 },
+              },
+            },
+          })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+
+      if (inputStr.includes('【追问】')) {
+        res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Codex 流式追问回复' })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'response.completed',
+            response: {
+              status: 'completed',
+              usage: { input_tokens: 200, output_tokens: 30, input_tokens_details: { cached_tokens: 100 } },
+            },
+          })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+
+      // Deep solve stream with reasoning summary + output_text deltas
+      res.write(`event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ type: 'response.reasoning_summary_text.delta', delta: '先分析题干核心考点。' })}\n\n`);
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: '答案：A\n置信度：95\n解析：' })}\n\n`);
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Responses 流式精解完成。' })}\n\n`);
+      res.write(
+        `event: response.completed\ndata: ${JSON.stringify({
+          type: 'response.completed',
+          response: {
+            status: 'completed',
+            usage: {
+              input_tokens: 500,
+              output_tokens: 60,
+              input_tokens_details: { cached_tokens: 320 },
+            },
+          },
+        })}\n\n`,
+      );
+      res.end();
+    });
+
+    const { app } = setupApp();
+    const provRes = await app.request('/api/providers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Codex 主部',
+        baseUrl,
+        apiKey: 'sk-codex-secret-9999',
+        model: 'gpt-5.3-codex',
+        wireApi: 'responses',
+        isPrimary: true,
+      }),
+    });
+    expect(provRes.status).toBe(201);
+    const prov = await provRes.json();
+    expect(prov.wireApi).toBe('responses');
+
+    // 1. Connectivity test uses stream=true on /v1/responses and falls back when text.format rejected
+    const testRes = await app.request(`/api/providers/${prov.id}/test`, { method: 'POST' });
+    expect(testRes.status).toBe(200);
+    const testJson = await testRes.json();
+    expect(testJson.ok).toBe(true);
+    expect(testJson.replyPreview).toContain('"ok":true');
+    expect(testJson.usage).toEqual({ cacheHit: 80, cacheMiss: 40, output: 18 });
+
+    // 2. Deep solve via Responses streaming emits both reasoning and content deltas
+    const bank = await (
+      await app.request('/api/banks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Codex测试库' }),
+      })
+    ).json();
+    const q = await (
+      await app.request(`/api/banks/${bank.id}/questions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          stem: 'Codex Responses 流式测试题',
+          type: 'SINGLE',
+          options: [
+            { key: 'A', text: '正确选项' },
+            { key: 'B', text: '干扰项' },
+          ],
+          answer: null,
+        }),
+      })
+    ).json();
+
+    const solveRes = await app.request(`/api/ai/deep-solve/${q.id}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasoningEffort: 'high', useThreeMinistries: false }),
+    });
+    expect(solveRes.status).toBe(200);
+    const solveSse = await solveRes.text();
+    expect(solveSse).toContain('event: reasoning');
+    expect(solveSse).toContain('先分析题干核心考点');
+    expect(solveSse).toContain('Responses 流式精解完成');
+    expect(solveSse).toContain('event: done');
+
+    // Verify request sent reasoning effort + store: false + instructions
+    const solveReq = seen.find((s) => JSON.stringify(s.body.input ?? []).includes('Codex Responses'));
+    expect(solveReq).toBeTruthy();
+    expect(solveReq!.body.store).toBe(false);
+    expect(typeof solveReq!.body.instructions).toBe('string');
+    expect((solveReq!.body.reasoning as { effort?: string })?.effort).toBe('high');
+
+    const updatedQ = await (await app.request(`/api/questions/${q.id}`)).json();
+    expect(updatedQ.answer).toBe('A');
+    expect(updatedQ.analysis).toContain('Responses 流式精解完成');
+
+    // 3. Ask AI streaming via Responses API
+    const askRes = await app.request(`/api/ai/ask/${q.id}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '【追问】再讲细一点' }),
+    });
+    expect(askRes.status).toBe(200);
+    const askText = await askRes.text();
+    expect(askText).toContain('Codex 流式追问回复');
   });
 });

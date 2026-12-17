@@ -14,7 +14,7 @@ import {
   Upload,
   Wifi,
 } from 'lucide-react';
-import type { ReasoningEffort } from '@tiyan/shared';
+import type { ReasoningEffort, WireApi } from '@tiyan/shared';
 import { useTheme } from '../hooks/useTheme';
 import { api, type MaskedProviderDto, type SettingsDto } from '../lib/api';
 import { UI_THEMES } from '../theme/themes';
@@ -33,6 +33,7 @@ export function SettingsPage() {
 
   // Add Provider form
   const [showAdd, setShowAdd] = useState(false);
+  const [pWireApi, setPWireApi] = useState<WireApi>('chat_completions');
   const [pName, setPName] = useState('DeepSeek 主部');
   const [pUrl, setPUrl] = useState('https://api.deepseek.com');
   const [pKey, setPKey] = useState('');
@@ -70,22 +71,47 @@ export function SettingsPage() {
     setPromptDraft(settings.customPrompts?.[promptKey] || settings.defaultPrompts?.[promptKey] || '');
   }, [promptKey, settings]);
 
+  const handleWireApiSelect = (next: WireApi) => {
+    setPWireApi(next);
+    if (next === 'responses' && pUrl === 'https://api.deepseek.com' && pModel === 'deepseek-flash') {
+      setPName('Codex 主部');
+      setPUrl('https://api.openai.com/v1');
+      setPModel('gpt-5.3-codex');
+    } else if (
+      next === 'chat_completions' &&
+      pUrl === 'https://api.openai.com/v1' &&
+      pModel === 'gpt-5.3-codex'
+    ) {
+      setPName('DeepSeek 主部');
+      setPUrl('https://api.deepseek.com');
+      setPModel('deepseek-flash');
+    }
+  };
+
   const handleAddProvider = async () => {
-    if (!pName.trim() || !pUrl.trim() || !pKey.trim() || !pModel.trim()) return;
-    await api.createProvider({
-      name: pName.trim(),
-      baseUrl: pUrl.trim(),
-      apiKey: pKey.trim(),
-      model: pModel.trim(),
-      isPrimary: providers.length === 0,
-      supportsVision: pVision,
-      requestParamsJson: pParams.trim() || null,
-    });
-    setPKey('');
-    setPParams('');
-    setShowAdd(false);
-    showToast('模型配置已保存（密钥仅存服务端）');
-    await reload();
+    if (!pName.trim() || !pUrl.trim() || !pKey.trim() || !pModel.trim()) {
+      showToast('请完整填写名称、Base URL、API Key 与模型名');
+      return;
+    }
+    try {
+      await api.createProvider({
+        name: pName.trim(),
+        baseUrl: pUrl.trim(),
+        apiKey: pKey.trim(),
+        model: pModel.trim(),
+        wireApi: pWireApi,
+        isPrimary: providers.length === 0,
+        supportsVision: pVision,
+        requestParamsJson: pParams.trim() || null,
+      });
+      setPKey('');
+      setPParams('');
+      setShowAdd(false);
+      showToast('模型配置已保存（密钥仅存服务端）');
+      await reload();
+    } catch (err) {
+      showToast(`保存失败：${(err as Error).message}`);
+    }
   };
 
   const handleRestoreBackup = async (file: File) => {
@@ -216,6 +242,41 @@ export function SettingsPage() {
 
         {showAdd && (
           <div className="rounded-xl bg-[var(--bg-sunken)] p-4 space-y-3">
+            <div>
+              <label className="block text-xs text-[var(--text-faint)] mb-1">
+                接口协议（wire_api）
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleWireApiSelect('chat_completions')}
+                  className={`px-3 py-2 rounded-lg border text-left text-xs transition cursor-pointer ${
+                    pWireApi === 'chat_completions'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--accent-deep)] font-semibold'
+                      : 'border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--text-soft)]'
+                  }`}
+                >
+                  <div>Chat Completions（默认）</div>
+                  <div className="text-[11px] font-mono opacity-80 mt-0.5">
+                    /v1/chat/completions
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleWireApiSelect('responses')}
+                  className={`px-3 py-2 rounded-lg border text-left text-xs transition cursor-pointer ${
+                    pWireApi === 'responses'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--accent-deep)] font-semibold'
+                      : 'border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--text-soft)]'
+                  }`}
+                >
+                  <div>Codex Responses（全程流式 SSE）</div>
+                  <div className="text-[11px] font-mono opacity-80 mt-0.5">
+                    wire_api = "responses" · /v1/responses
+                  </div>
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div>
                 <label className="block text-xs text-[var(--text-faint)] mb-1">名称</label>
@@ -230,7 +291,11 @@ export function SettingsPage() {
                 <input
                   value={pUrl}
                   onChange={(e) => setPUrl(e.target.value)}
-                  placeholder="https://api.deepseek.com"
+                  placeholder={
+                    pWireApi === 'responses'
+                      ? 'https://api.openai.com/v1 或代理地址（自动拼接 /responses）'
+                      : 'https://api.deepseek.com'
+                  }
                   className="tiyan-input w-full text-sm"
                 />
               </div>
@@ -249,19 +314,19 @@ export function SettingsPage() {
                 <input
                   value={pModel}
                   onChange={(e) => setPModel(e.target.value)}
-                  placeholder="deepseek-flash"
+                  placeholder={pWireApi === 'responses' ? 'gpt-5.3-codex' : 'deepseek-flash'}
                   className="tiyan-input w-full text-sm"
                 />
               </div>
             </div>
             <div>
               <label className="block text-xs text-[var(--text-faint)] mb-1">
-                自定义请求参数 JSON（可选；值设为 null 可剔除上游不兼容字段，如 {`{"temperature": null}`}）
+                自定义请求参数 JSON（可选；值设为 null 可剔除上游不兼容字段，如 {`{"temperature": null}`} 或 {`{"reasoning": {"effort": "xhigh"}}`}）
               </label>
               <input
                 value={pParams}
                 onChange={(e) => setPParams(e.target.value)}
-                placeholder='{"temperature": null}'
+                placeholder={pWireApi === 'responses' ? '{"reasoning": {"effort": "medium"}}' : '{"temperature": null}'}
                 className="tiyan-input w-full text-xs font-mono"
               />
             </div>
@@ -304,6 +369,15 @@ export function SettingsPage() {
                         主部
                       </span>
                     )}
+                    {p.wireApi === 'responses' ? (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] border border-[var(--accent)]/40 text-[var(--accent-deep)] font-mono">
+                        Responses · 流式
+                      </span>
+                    ) : (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-sunken)] text-[var(--text-faint)] font-mono">
+                        Chat
+                      </span>
+                    )}
                     {p.supportsVision && (
                       <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
                         <Eye className="h-3 w-3" /> 视觉
@@ -335,6 +409,23 @@ export function SettingsPage() {
                       设为主部
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextApi: WireApi =
+                        p.wireApi === 'responses' ? 'chat_completions' : 'responses';
+                      await api.updateProvider(p.id, { wireApi: nextApi });
+                      showToast(
+                        nextApi === 'responses'
+                          ? `已切换为 Responses 流式协议`
+                          : `已切换为 Chat Completions 协议`,
+                      );
+                      await reload();
+                    }}
+                    className="tiyan-btn tiyan-btn-ghost px-2.5 py-1 text-xs"
+                  >
+                    {p.wireApi === 'responses' ? '切 Chat' : '切 Responses'}
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {

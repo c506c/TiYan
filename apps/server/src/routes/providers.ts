@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { WireApiSchema } from '@tiyan/shared';
 import { z } from 'zod';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { ProviderRepo } from '../repos/provider-repo.js';
@@ -9,6 +10,7 @@ const createProviderSchema = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().min(1),
   model: z.string().min(1),
+  wireApi: WireApiSchema.optional(),
   enabled: z.boolean().optional(),
   isPrimary: z.boolean().optional(),
   supportsVision: z.boolean().optional(),
@@ -60,7 +62,7 @@ export function createProviderRoutes(deps: {
       const res = await deps.llmClient.chat(prov, {
         messages: [{ role: 'user', content: 'Reply with JSON: {"ok":true}' }],
         jsonMode: true,
-        maxTokens: 64,
+        maxTokens: prov.wireApi === 'responses' ? 512 : 128,
         reasoningEffort: 'off',
       });
       deps.providerRepo.recordUsage(ownerId, prov, 'connectivity_test', res.usage);

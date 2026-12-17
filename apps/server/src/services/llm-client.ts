@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from '@tiyan/shared';
+import type { ReasoningEffort, WireApi } from '@tiyan/shared';
 
 export interface LlmProviderRecord {
   id: number;
@@ -7,6 +7,7 @@ export interface LlmProviderRecord {
   baseUrl: string;
   apiKey: string;
   model: string;
+  wireApi?: WireApi;
   enabled: boolean;
   isPrimary: boolean;
   supportsVision: boolean;
@@ -47,11 +48,26 @@ export interface ChatRequestOptions {
   signal?: AbortSignal;
 }
 
-export function normalizeBaseUrl(rawUrl: string): string {
+export function normalizeEndpoint(rawUrl: string, wireApi: WireApi = 'chat_completions'): string {
   const cleaned = rawUrl.trim().replace(/\/+$/, '');
+  if (wireApi === 'responses') {
+    if (/\/responses$/i.test(cleaned)) return cleaned;
+    if (/\/chat\/completions$/i.test(cleaned)) {
+      return cleaned.replace(/\/chat\/completions$/i, '/responses');
+    }
+    if (/\/(v\d+|codex)$/i.test(cleaned)) return `${cleaned}/responses`;
+    return `${cleaned}/v1/responses`;
+  }
   if (/\/chat\/completions$/i.test(cleaned)) return cleaned;
+  if (/\/responses$/i.test(cleaned)) {
+    return cleaned.replace(/\/responses$/i, '/chat/completions');
+  }
   if (/\/v\d+$/i.test(cleaned)) return `${cleaned}/chat/completions`;
   return `${cleaned}/v1/chat/completions`;
+}
+
+export function normalizeBaseUrl(rawUrl: string): string {
+  return normalizeEndpoint(rawUrl, 'chat_completions');
 }
 
 export function normalizeApiRoot(rawUrl: string): string {
@@ -59,6 +75,7 @@ export function normalizeApiRoot(rawUrl: string): string {
     .trim()
     .replace(/\/+$/, '')
     .replace(/\/chat\/completions$/i, '')
+    .replace(/\/responses$/i, '')
     .replace(/\/v\d+$/i, '');
 }
 
@@ -114,13 +131,19 @@ export function extractJsonFromText(raw: string): unknown {
 
 export function parseUsage(rawUsage?: Record<string, unknown> | null): LlmUsage {
   if (!rawUsage) return { cacheHit: 0, cacheMiss: 0, output: 0 };
-  const promptTokens = Number(rawUsage.prompt_tokens ?? 0);
-  const output = Number(rawUsage.completion_tokens ?? 0);
+  // Support Chat Completions (prompt_tokens/completion_tokens) AND Responses API (input_tokens/output_tokens)
+  const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0);
+  const output = Number(rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0);
 
-  // Support both DeepSeek `prompt_cache_hit_tokens` and OpenAI `prompt_tokens_details.cached_tokens`
-  const details = rawUsage.prompt_tokens_details as Record<string, unknown> | undefined;
+  // Support DeepSeek `prompt_cache_hit_tokens`, OpenAI Chat `prompt_tokens_details.cached_tokens`,
+  // and OpenAI/Codex Responses `input_tokens_details.cached_tokens`
+  const promptDetails = rawUsage.prompt_tokens_details as Record<string, unknown> | undefined;
+  const inputDetails = rawUsage.input_tokens_details as Record<string, unknown> | undefined;
   const hit = Number(
-    rawUsage.prompt_cache_hit_tokens ?? details?.cached_tokens ?? 0,
+    rawUsage.prompt_cache_hit_tokens ??
+      promptDetails?.cached_tokens ??
+      inputDetails?.cached_tokens ??
+      0,
   );
   const miss =
     rawUsage.prompt_cache_miss_tokens !== undefined
@@ -132,6 +155,25 @@ export function parseUsage(rawUsage?: Record<string, unknown> | null): LlmUsage 
     cacheMiss: Number.isFinite(miss) ? Math.max(0, miss) : 0,
     output: Number.isFinite(output) ? Math.max(0, output) : 0,
   };
+}
+
+function applyCustomRequestParams(
+  body: Record<string, unknown>,
+  requestParamsJson: string | null,
+): void {
+  if (!requestParamsJson) return;
+  try {
+    const extra = JSON.parse(requestParamsJson) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(extra)) {
+      if (v === null) {
+        delete body[k];
+      } else {
+        body[k] = v;
+      }
+    }
+  } catch {
+    // ignore invalid custom json
+  }
 }
 
 function buildRequestBody(
@@ -161,23 +203,120 @@ function buildRequestBody(
     body.reasoning_effort = opts.reasoningEffort;
   }
 
-  // Merge custom request_params_json; explicit `null` deletes incompatible upstream fields
-  if (provider.requestParamsJson) {
-    try {
-      const extra = JSON.parse(provider.requestParamsJson) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(extra)) {
-        if (v === null) {
-          delete body[k];
-        } else {
-          body[k] = v;
-        }
+  applyCustomRequestParams(body, provider.requestParamsJson);
+  return body;
+}
+
+interface ResponsesCompatFlags {
+  noJsonFormat?: boolean;
+  noReasoningSummary?: boolean;
+  noReasoning?: boolean;
+  noMaxOutputTokens?: boolean;
+  noTemperature?: boolean;
+}
+
+function buildResponsesRequestBody(
+  provider: LlmProviderRecord,
+  opts: ChatRequestOptions,
+  compat: ResponsesCompatFlags = {},
+): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const inputItems: Array<Record<string, unknown>> = [];
+
+  for (const msg of opts.messages) {
+    if (msg.role === 'system') {
+      if (typeof msg.content === 'string') {
+        if (msg.content.trim()) systemParts.push(msg.content);
+      } else {
+        const joined = msg.content
+          .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+          .map((p) => p.text)
+          .join('\n');
+        if (joined.trim()) systemParts.push(joined);
       }
-    } catch {
-      // ignore invalid custom json
+      continue;
+    }
+
+    const isAssistant = msg.role === 'assistant';
+    if (typeof msg.content === 'string') {
+      inputItems.push({
+        type: 'message',
+        role: msg.role,
+        content: [
+          {
+            type: isAssistant ? 'output_text' : 'input_text',
+            text: msg.content,
+          },
+        ],
+      });
+    } else {
+      const parts = msg.content.map((part) => {
+        if (part.type === 'text') {
+          return { type: isAssistant ? 'output_text' : 'input_text', text: part.text };
+        }
+        return { type: 'input_image', image_url: part.image_url.url };
+      });
+      inputItems.push({
+        type: 'message',
+        role: msg.role,
+        content: parts,
+      });
     }
   }
 
+  const body: Record<string, unknown> = {
+    model: provider.model,
+    instructions: systemParts.join('\n\n') || 'You are a helpful assistant.',
+    input: inputItems,
+    stream: true,
+    store: false,
+  };
+
+  if (opts.maxTokens && !compat.noMaxOutputTokens) {
+    body.max_output_tokens = opts.maxTokens;
+  }
+  if (
+    provider.temperature !== null &&
+    provider.temperature !== undefined &&
+    !compat.noTemperature
+  ) {
+    body.temperature = provider.temperature;
+  }
+  if (opts.jsonMode && !compat.noJsonFormat) {
+    body.text = { format: { type: 'json_object' } };
+  }
+  if (opts.reasoningEffort && opts.reasoningEffort !== 'off' && !compat.noReasoning) {
+    const mappedEffort = opts.reasoningEffort === 'max' ? 'high' : opts.reasoningEffort;
+    body.reasoning = compat.noReasoningSummary
+      ? { effort: mappedEffort }
+      : { effort: mappedEffort, summary: 'auto' };
+  }
+
+  applyCustomRequestParams(body, provider.requestParamsJson);
   return body;
+}
+
+function extractTextFromCompletedResponse(resp: Record<string, unknown>): {
+  content: string;
+  reasoning: string;
+} {
+  let content = typeof resp.output_text === 'string' ? resp.output_text : '';
+  let reasoning = '';
+  const output = Array.isArray(resp.output) ? (resp.output as Array<Record<string, unknown>>) : [];
+  for (const item of output) {
+    if (item.type === 'message' && Array.isArray(item.content) && !content) {
+      for (const part of item.content as Array<Record<string, unknown>>) {
+        if ((part.type === 'output_text' || part.type === 'text') && typeof part.text === 'string') {
+          content += part.text;
+        }
+      }
+    } else if (item.type === 'reasoning' && Array.isArray(item.summary)) {
+      for (const s of item.summary as Array<Record<string, unknown>>) {
+        if (typeof s.text === 'string') reasoning += s.text;
+      }
+    }
+  }
+  return { content, reasoning };
 }
 
 export function isRetryableError(err: unknown): boolean {
@@ -188,11 +327,199 @@ export function isRetryableError(err: unknown): boolean {
 }
 
 export class LlmClient {
+  private async responsesStream(
+    provider: LlmProviderRecord,
+    opts: ChatRequestOptions,
+    onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => void,
+  ): Promise<ChatCompletionResult> {
+    const endpoint = normalizeEndpoint(provider.baseUrl, 'responses');
+    const compat: ResponsesCompatFlags = {};
+
+    const executeRequest = async (depth: number): Promise<Response> => {
+      const body = buildResponsesRequestBody(provider, opts, compat);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: `Bearer ${provider.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: opts.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (res.status === 400 && depth < 4) {
+          if (
+            opts.jsonMode &&
+            !compat.noJsonFormat &&
+            /text\.format|json_object|response_format|format/i.test(errText)
+          ) {
+            compat.noJsonFormat = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noReasoningSummary && /reasoning\.summary|summary/i.test(errText)) {
+            compat.noReasoningSummary = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noReasoning && /reasoning/i.test(errText)) {
+            compat.noReasoning = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noMaxOutputTokens && /max_output_tokens/i.test(errText)) {
+            compat.noMaxOutputTokens = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noTemperature && /temperature/i.test(errText)) {
+            compat.noTemperature = true;
+            return executeRequest(depth + 1);
+          }
+        }
+        throw new Error(`HTTP ${res.status}: ${errText.slice(0, 300)}`);
+      }
+      return res;
+    };
+
+    const res = await executeRequest(0);
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+
+    // Graceful fallback if an upstream proxy ignores stream=true and replies with plain JSON
+    if (contentType.includes('application/json')) {
+      const data = (await res.json()) as Record<string, unknown>;
+      const extracted = extractTextFromCompletedResponse(data);
+      if (extracted.reasoning) onDelta({ type: 'reasoning', text: extracted.reasoning });
+      if (extracted.content) onDelta({ type: 'content', text: extracted.content });
+      const status = String(data.status ?? 'completed');
+      const incReason = (data.incomplete_details as { reason?: string } | undefined)?.reason;
+      const truncated =
+        status === 'incomplete' && (incReason === 'max_output_tokens' || incReason === 'length');
+      return {
+        content: extracted.content,
+        reasoning: extracted.reasoning,
+        finishReason: truncated ? 'length' : status === 'completed' ? 'stop' : status,
+        truncated,
+        usage: parseUsage(data.usage as Record<string, unknown> | undefined),
+      };
+    }
+
+    if (!res.body) {
+      throw new Error('上游未返回 Responses 流式响应体');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let finishReason: string | null = null;
+    let truncated = false;
+    let usage: LlmUsage = { cacheHit: 0, cacheMiss: 0, output: 0 };
+    let currentEventType = '';
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) {
+        currentEventType = '';
+        return;
+      }
+      if (line.startsWith('event:')) {
+        currentEventType = line.slice(6).trim();
+        return;
+      }
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(payload) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const evType = String(parsed.type ?? currentEventType);
+      if (evType === 'response.output_text.delta' && typeof parsed.delta === 'string') {
+        content += parsed.delta;
+        onDelta({ type: 'content', text: parsed.delta });
+      } else if (
+        (evType === 'response.reasoning_summary_text.delta' ||
+          evType === 'response.reasoning_text.delta' ||
+          evType === 'response.reasoning.delta') &&
+        typeof parsed.delta === 'string'
+      ) {
+        reasoning += parsed.delta;
+        onDelta({ type: 'reasoning', text: parsed.delta });
+      } else if (evType === 'response.output_text.done' && typeof parsed.text === 'string' && !content) {
+        content = parsed.text;
+        onDelta({ type: 'content', text: parsed.text });
+      } else if (
+        evType === 'response.completed' ||
+        evType === 'response.incomplete' ||
+        evType === 'response.done'
+      ) {
+        const resp = (parsed.response as Record<string, unknown> | undefined) ?? parsed;
+        if (resp.usage && typeof resp.usage === 'object') {
+          usage = parseUsage(resp.usage as Record<string, unknown>);
+        }
+        const status = String(resp.status ?? (evType === 'response.incomplete' ? 'incomplete' : 'completed'));
+        const incReason = (resp.incomplete_details as { reason?: string } | undefined)?.reason;
+        if (evType === 'response.incomplete' || status === 'incomplete') {
+          truncated = incReason === 'max_output_tokens' || incReason === 'length' || !incReason;
+          finishReason = truncated ? 'length' : (incReason ?? 'incomplete');
+        } else {
+          finishReason = 'stop';
+        }
+        if (!content || !reasoning) {
+          const fallback = extractTextFromCompletedResponse(resp);
+          if (!reasoning && fallback.reasoning) {
+            reasoning = fallback.reasoning;
+            onDelta({ type: 'reasoning', text: fallback.reasoning });
+          }
+          if (!content && fallback.content) {
+            content = fallback.content;
+            onDelta({ type: 'content', text: fallback.content });
+          }
+        }
+      } else if (evType === 'response.failed' || evType === 'error') {
+        const respErr = (parsed.response as { error?: { message?: string } } | undefined)?.error?.message;
+        const directErr = (parsed.error as { message?: string } | undefined)?.message;
+        const msg = respErr ?? directErr ?? String(parsed.message ?? 'Responses 流式调用失败');
+        throw new Error(msg);
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const l of lines) processLine(l);
+    }
+    if (buffer.trim()) {
+      for (const l of buffer.split(/\r?\n/)) processLine(l);
+    }
+
+    return {
+      content,
+      reasoning,
+      finishReason,
+      truncated,
+      usage,
+    };
+  }
+
   async chat(
     provider: LlmProviderRecord,
     opts: ChatRequestOptions,
   ): Promise<ChatCompletionResult> {
-    const endpoint = normalizeBaseUrl(provider.baseUrl);
+    // Codex / OpenAI Responses endpoints always use SSE streaming
+    if (provider.wireApi === 'responses') {
+      return this.responsesStream(provider, opts, () => {});
+    }
+
+    const endpoint = normalizeEndpoint(provider.baseUrl, 'chat_completions');
     const attemptFetch = async (forceNoJson: boolean) => {
       const body = buildRequestBody(provider, opts, false, forceNoJson);
       const res = await fetch(endpoint, {
@@ -242,7 +569,11 @@ export class LlmClient {
     opts: ChatRequestOptions,
     onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => void,
   ): Promise<ChatCompletionResult> {
-    const endpoint = normalizeBaseUrl(provider.baseUrl);
+    if (provider.wireApi === 'responses') {
+      return this.responsesStream(provider, opts, onDelta);
+    }
+
+    const endpoint = normalizeEndpoint(provider.baseUrl, 'chat_completions');
     const body = buildRequestBody(provider, opts, true, false);
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -270,43 +601,47 @@ export class LlmClient {
     let finishReason: string | null = null;
     let usage: LlmUsage = { cacheHit: 0, cacheMiss: 0, output: 0 };
 
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: { content?: string | null; reasoning_content?: string | null };
+          }>;
+          usage?: Record<string, unknown>;
+        };
+        if (parsed.usage) {
+          usage = parseUsage(parsed.usage);
+        }
+        const ch = parsed.choices?.[0];
+        if (ch?.finish_reason) finishReason = ch.finish_reason;
+        if (ch?.delta?.reasoning_content) {
+          reasoning += ch.delta.reasoning_content;
+          onDelta({ type: 'reasoning', text: ch.delta.reasoning_content });
+        }
+        if (ch?.delta?.content) {
+          content += ch.delta.content;
+          onDelta({ type: 'content', text: ch.delta.content });
+        }
+      } catch {
+        // ignore partial/keepalive JSON lines
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload) as {
-            choices?: Array<{
-              finish_reason?: string | null;
-              delta?: { content?: string | null; reasoning_content?: string | null };
-            }>;
-            usage?: Record<string, unknown>;
-          };
-          if (parsed.usage) {
-            usage = parseUsage(parsed.usage);
-          }
-          const ch = parsed.choices?.[0];
-          if (ch?.finish_reason) finishReason = ch.finish_reason;
-          if (ch?.delta?.reasoning_content) {
-            reasoning += ch.delta.reasoning_content;
-            onDelta({ type: 'reasoning', text: ch.delta.reasoning_content });
-          }
-          if (ch?.delta?.content) {
-            content += ch.delta.content;
-            onDelta({ type: 'content', text: ch.delta.content });
-          }
-        } catch {
-          // ignore partial/keepalive JSON lines
-        }
-      }
+      for (const rawLine of lines) processLine(rawLine);
+    }
+    if (buffer.trim()) {
+      for (const rawLine of buffer.split(/\r?\n/)) processLine(rawLine);
     }
 
     return {
