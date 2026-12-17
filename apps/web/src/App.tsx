@@ -1,5 +1,10 @@
 import { Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
+import { BankDetailPage } from './pages/BankDetailPage';
+import { EditorPage } from './pages/EditorPage';
+import { HomePage } from './pages/HomePage';
+import { SearchPage } from './pages/SearchPage';
+import { SingleQuestionPage } from './pages/SingleQuestionPage';
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -13,8 +18,12 @@ export function App() {
   return (
     <Layout>
       <Routes>
-        <Route path="/" element={<Placeholder title="题匣书架" />} />
-        <Route path="*" element={<Placeholder title="页面加载中" />} />
+        <Route path="/" element={<HomePage />} />
+        <Route path="/banks/:id" element={<BankDetailPage />} />
+        <Route path="/banks/:id/editor" element={<EditorPage />} />
+        <Route path="/search" element={<SearchPage />} />
+        <Route path="/questions/:id" element={<SingleQuestionPage />} />
+        <Route path="*" element={<Placeholder title="页面构建中" />} />
       </Routes>
     </Layout>
   );

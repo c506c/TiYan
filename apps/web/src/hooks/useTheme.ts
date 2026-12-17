@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { UiStyleId } from '@tiyan/shared';
 import { api } from '../lib/api';
 import { applyThemeToDom, resolveEffectiveMode, type ColorMode } from '../theme/themes';
@@ -77,9 +77,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setDarkMode(next, true);
   };
 
-  return (
-    <ThemeContext.Provider
-      value={{
+  return createElement(
+    ThemeContext.Provider,
+    {
+      value: {
         uiStyle,
         darkMode,
         effectiveMode: resolveEffectiveMode(darkMode),
@@ -88,10 +89,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setDarkMode,
         setReducedMotion,
         toggleDark,
-      }}
-    >
-      {children}
-    </ThemeContext.Provider>
+      },
+    },
+    children,
   );
 }
 
