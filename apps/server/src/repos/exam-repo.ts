@@ -17,6 +17,8 @@ interface ExamAnswerEntry {
   correct: boolean;
   correctKnown: boolean;
   selfRated: boolean;
+  /** 交卷时未作答的题目：不算答错、不进错题本、不计入正确率分母。 */
+  unanswered?: boolean;
 }
 
 interface ExamRunRow {
@@ -35,6 +37,29 @@ interface ExamRunRow {
   duration_ms: number;
   created_at: number;
   submitted_at: number | null;
+  current_index: number;
+}
+
+export interface ExamDraftEntry {
+  userAnswer: string;
+  durationMs?: number;
+}
+
+function countAnswered(raw: unknown): number {
+  try {
+    const map = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+    if (!map || typeof map !== 'object') return 0;
+    return Object.values(map as Record<string, unknown>).filter((v) => {
+      if (typeof v === 'string') return v.trim().length > 0;
+      if (v && typeof v === 'object') {
+        const ua = (v as { userAnswer?: unknown }).userAnswer;
+        return typeof ua === 'string' && ua.trim().length > 0;
+      }
+      return false;
+    }).length;
+  } catch {
+    return 0;
+  }
 }
 
 const SUBJECTIVE_TYPES = new Set(['FILL', 'SHORT_ANSWER', 'TERM']);
@@ -109,11 +134,58 @@ export class ExamRepo {
       bankName: row.bank_name,
       status: row.status,
       durationMs: row.duration_ms,
+      currentIndex: row.current_index ?? 0,
       createdAt: row.created_at,
       submittedAt: row.submitted_at,
       questions,
-      answers: JSON.parse(row.answers_json || '{}') as Record<string, ExamAnswerEntry>,
+      answers: JSON.parse(row.answers_json || '{}') as Record<string, ExamDraftEntry>,
     };
+  }
+
+  /**
+   * 保存考试草稿：只写回题号、作答字母与每题用时，不做判分、不写 attempt_records。
+   * 刷新/关闭/崩溃后可恢复整张卷子与计时。
+   */
+  saveDraft(
+    ownerId: string,
+    runId: string,
+    input: {
+      answers: Record<string, ExamDraftEntry>;
+      durationMs: number;
+      currentIndex?: number;
+    },
+  ): { ok: true; updatedAt: number } {
+    const row = this.db
+      .prepare('SELECT id, status, question_ids_json FROM exam_runs WHERE owner_id = ? AND id = ?')
+      .get(ownerId, runId) as { id: string; status: string; question_ids_json: string } | undefined;
+    if (!row) throw new Error('测试卷不存在');
+    if (row.status === 'SUBMITTED') throw new Error('该试卷已交卷，不能再保存草稿');
+
+    const validIds = new Set<number>(JSON.parse(row.question_ids_json || '[]') as number[]);
+    const clean: Record<string, { userAnswer: string; durationMs: number }> = {};
+    for (const [k, v] of Object.entries(input.answers)) {
+      const qid = Number(k);
+      if (!validIds.has(qid) || !v || typeof v.userAnswer !== 'string') continue;
+      clean[String(qid)] = {
+        userAnswer: v.userAnswer.slice(0, 4000),
+        durationMs: Math.max(0, Math.round(Number(v.durationMs ?? 0) || 0)),
+      };
+    }
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE exam_runs
+         SET answers_json = ?, duration_ms = ?, current_index = ?
+         WHERE owner_id = ? AND id = ? AND status = 'IN_PROGRESS'`,
+      )
+      .run(
+        JSON.stringify(clean),
+        Math.max(0, Math.round(Number(input.durationMs) || 0)),
+        Math.max(0, Math.round(Number(input.currentIndex) || 0)),
+        ownerId,
+        runId,
+      );
+    return { ok: true, updatedAt: now };
   }
 
   submitExam(
@@ -128,6 +200,7 @@ export class ExamRepo {
       .prepare('SELECT * FROM exam_runs WHERE owner_id = ? AND id = ?')
       .get(ownerId, runId) as ExamRunRow | undefined;
     if (!row) throw new Error('测试卷不存在');
+    if (row.status === 'SUBMITTED') throw new Error('该试卷已交卷，不能重复提交');
 
     const ids = JSON.parse(row.question_ids_json || '[]') as number[];
     const questions = this.questionRepo.getByIds(ownerId, ids);
@@ -136,6 +209,7 @@ export class ExamRepo {
     const evaluated: Record<string, ExamAnswerEntry> = {};
     let gradedCount = 0;
     let correctCount = 0;
+    let unansweredCount = 0;
 
     this.db.transaction(() => {
       for (const q of questions) {
@@ -146,23 +220,21 @@ export class ExamRepo {
         let correct = false;
         let correctKnown = false;
         const isSubjective = SUBJECTIVE_TYPES.has(q.type);
+        // 只要交卷时没有作答，就标记为未作答（与题型、是否有参考答案无关）。
+        // 未作答题不计入正确率、不进错题本。
+        const unanswered = !userAnswer.trim();
 
-        if (isSubjective) {
+        if (!unanswered && isSubjective) {
           // Subjective questions stay ungraded until user clicks self-grade in Exam Report
           correct = false;
           correctKnown = false;
-        } else if (q.answer && q.answer.trim()) {
-          if (userAnswer.trim()) {
-            const judged = judgeAnswer(q, userAnswer);
-            correct = judged.correct;
-            correctKnown = judged.correctKnown;
-          } else {
-            // Unanswered objective item counts as incorrect on exam
-            correct = false;
-            correctKnown = true;
-          }
+        } else if (!unanswered && q.answer && q.answer.trim()) {
+          const judged = judgeAnswer(q, userAnswer);
+          correct = judged.correct;
+          correctKnown = judged.correctKnown;
         }
 
+        if (unanswered) unansweredCount++;
         if (correctKnown) {
           gradedCount++;
           if (correct) correctCount++;
@@ -174,25 +246,29 @@ export class ExamRepo {
           correct,
           correctKnown,
           selfRated: false,
+          unanswered,
         };
 
-        this.db
-          .prepare(
-            `INSERT INTO attempt_records
-             (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at)
-             VALUES (?, ?, ?, 'EXAM', ?, ?, ?, 0, ?, ?, ?)`,
-          )
-          .run(
-            ownerId,
-            q.bankId,
-            q.id,
-            userAnswer,
-            correct ? 1 : 0,
-            correctKnown ? 1 : 0,
-            runId,
-            itemDuration,
-            now,
-          );
+        // 未作答题目不写入 attempt_records：避免把空白题计入「已刷 / 累计题数」与热力图
+        if (!unanswered) {
+          this.db
+            .prepare(
+              `INSERT INTO attempt_records
+               (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at)
+               VALUES (?, ?, ?, 'EXAM', ?, ?, ?, 0, ?, ?, ?)`,
+            )
+            .run(
+              ownerId,
+              q.bankId,
+              q.id,
+              userAnswer,
+              correct ? 1 : 0,
+              correctKnown ? 1 : 0,
+              runId,
+              itemDuration,
+              now,
+            );
+        }
 
         if (correctKnown) {
           this.studyRepo.applyWrongbookEffect(ownerId, q.bankId, q.id, {
@@ -211,7 +287,7 @@ export class ExamRepo {
         .prepare(
           `UPDATE exam_runs
            SET answers_json = ?, status = 'SUBMITTED', total_count = ?, graded_count = ?,
-               correct_count = ?, score = ?, duration_ms = ?, submitted_at = ?
+               correct_count = ?, score = ?, duration_ms = ?, submitted_at = ?, current_index = 0
            WHERE owner_id = ? AND id = ?`,
         )
         .run(
@@ -252,12 +328,15 @@ export class ExamRepo {
       correctKnown: false,
       selfRated: false,
     };
+    if (prev.unanswered) throw new Error('未作答的题目不可自评');
+    if (!prev.userAnswer?.trim()) throw new Error('未作答的题目不可自评');
 
     answers[key] = {
       ...prev,
       correct: input.correct,
       correctKnown: true,
       selfRated: true,
+      unanswered: false,
     };
 
     const allEntries = Object.values(answers);
@@ -329,7 +408,9 @@ export class ExamRepo {
       return {
         question: q,
         ...entry,
-        needsSelfGrade: SUBJECTIVE_TYPES.has(q.type) && !entry.correctKnown,
+        unanswered: Boolean(entry.unanswered),
+        needsSelfGrade:
+          SUBJECTIVE_TYPES.has(q.type) && !entry.correctKnown && !Boolean(entry.unanswered),
       };
     });
 
@@ -353,6 +434,8 @@ export class ExamRepo {
       accuracy: c.graded > 0 ? Math.round((c.correct / c.graded) * 100) : 0,
     }));
 
+    const unansweredCount = items.filter((it) => it.unanswered).length;
+
     return {
       id: row.id,
       bankId: row.bank_id,
@@ -361,6 +444,9 @@ export class ExamRepo {
       totalCount: row.total_count,
       gradedCount: row.graded_count,
       correctCount: row.correct_count,
+      // 真正答错的题：已判分且判错（已排除未作答与待自评主观题）
+      wrongCount: items.filter((it) => it.correctKnown && !it.correct).length,
+      unansweredCount,
       score: row.score,
       accuracy: row.graded_count > 0 ? Math.round((row.correct_count / row.graded_count) * 100) : 0,
       durationMs: row.duration_ms,
@@ -375,7 +461,8 @@ export class ExamRepo {
   listRecentExams(ownerId: string, limit = 20) {
     const rows = this.db
       .prepare(
-        `SELECT id, bank_id, bank_name, status, total_count, graded_count, correct_count, score, duration_ms, created_at, submitted_at
+        `SELECT id, bank_id, bank_name, status, total_count, graded_count, correct_count, score,
+                duration_ms, created_at, submitted_at, answers_json, current_index
          FROM exam_runs WHERE owner_id = ?
          ORDER BY created_at DESC LIMIT ?`,
       )
@@ -388,6 +475,8 @@ export class ExamRepo {
       totalCount: r.total_count,
       gradedCount: r.graded_count,
       correctCount: r.correct_count,
+      answeredCount: countAnswered(r.answers_json),
+      currentIndex: r.current_index ?? 0,
       score: r.score,
       durationMs: r.duration_ms,
       createdAt: r.created_at,

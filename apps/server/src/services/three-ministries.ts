@@ -1,6 +1,7 @@
 import {
   judgeAnswer,
   judgeLetterFor,
+  resolveAnswerOptionKey,
   type DissentEntry,
   type QuestionDto,
   type ReasoningEffort,
@@ -34,7 +35,8 @@ export interface AggregatedVerdict {
 function normalizeAnswerComparable(q: QuestionDto, raw: string): string {
   const s = raw.trim();
   if (q.type === 'JUDGE') {
-    return judgeLetterFor(s) ?? s.toUpperCase();
+    // 判断题必须归一化为 A/B；无法解析（如"无正确选项"）时返回空，避免脏数据落库。
+    return judgeLetterFor(s) ?? '';
   }
   if (q.type === 'SINGLE' || q.type === 'MULTIPLE') {
     const cleaned = s.replace(/^(?:参考答案|正确答案|标准答案|答案|选项|选)\s*[:：]?\s*/, '').trim();
@@ -54,9 +56,16 @@ function normalizeAnswerComparable(q: QuestionDto, raw: string): string {
     }
     // 3. Fallback: match against option texts if model answered with option content
     const opts = q.options.length > 0 ? q.options : q.sharedOptions;
-    const matchedOpt = opts.find((o) => o.text.trim() === cleaned);
-    if (matchedOpt) return matchedOpt.key.toUpperCase();
+    const exactOpt = opts.find((o) => o.text.trim() === cleaned);
+    if (exactOpt) return exactOpt.key.toUpperCase();
+    // 3b. 唯一包含/去括号注释匹配：如「社会主义时期（选项无正确项）」→ 选项 D「社会主义时期」
+    const fuzzyKey = resolveAnswerOptionKey(cleaned, opts);
+    if (fuzzyKey) return fuzzyKey;
+    // 4. 选择题无法解析为任何选项字母（如"无正确选项""选项设置有误"）→ 返回空，
+    //    由 applyVerdictToQuestion 跳过写入，避免脏答案污染 answer/ai_answer。
+    return '';
   }
+  // 主观题（FILL / SHORT_ANSWER / TERM）保留文本答案原文。
   return s;
 }
 
@@ -193,7 +202,8 @@ export class ThreeMinistriesService {
     if (!existingBankAnswer) {
       nextAnswer = aiAns || null;
       nextOriginal = null;
-      answerVerified = true;
+      // 无原答案且 AI 未给出有效答案时，不能标记为已验证，避免"已验证但无答案"的误导。
+      answerVerified = Boolean(aiAns);
     } else if (aiAns) {
       const match = judgeAnswer({ ...q, answer: existingBankAnswer }, aiAns).correct;
       if (match) {
@@ -208,12 +218,18 @@ export class ThreeMinistriesService {
       }
     }
 
+    const nextAnalysis = verdict.analysis || q.analysis;
+    const analysisChanged = Boolean(
+      verdict.analysis?.trim() && verdict.analysis.trim() !== (q.analysis ?? '').trim(),
+    );
     return this.questionRepo.updateQuestion(ownerId, q.id, {
       answer: nextAnswer,
       originalAnswer: nextOriginal,
       aiAnswer: aiAns || null,
       answerVerified,
-      analysis: verdict.analysis || q.analysis,
+      analysis: nextAnalysis,
+      // 覆盖前把旧解析存档，供冲突复核台 / 刷题页对比或回退
+      previousAnalysis: analysisChanged ? (q.analysis ?? q.previousAnalysis ?? null) : (q.previousAnalysis ?? null),
       aiGenerated: true,
       deepSolved: flags.deepSolved ?? q.deepSolved,
       minimalSolved: flags.minimalSolved ?? (flags.deepSolved ? false : q.minimalSolved),
@@ -231,6 +247,7 @@ export class ThreeMinistriesService {
       reasoningEffort: ReasoningEffort;
       useThreeMinistries: boolean;
       taskId?: string;
+      signal?: AbortSignal;
     },
   ): Promise<{ verdicts: Map<number, AggregatedVerdict>; usage: LlmUsage }> {
     const { primary, secondaries } = this.providerRepo.getPrimaryAndSecondaries(ownerId);
@@ -262,6 +279,7 @@ export class ThreeMinistriesService {
             jsonMode: true,
             maxTokens: opts.minimal ? 1600 : 3200,
             reasoningEffort: effort,
+            signal: opts.signal,
           });
           this.providerRepo.recordUsage(
             ownerId,
@@ -296,9 +314,18 @@ export class ThreeMinistriesService {
           }
           return map;
         } catch (err) {
-          lastErr = err;
-          if ((!isRetryableError(err) && !String(err).includes('JSON')) || attempt === backoffs.length - 1) {
-            throw err;
+          const normalizedErr =
+            err instanceof Error && err.name === 'TimeoutError'
+              ? Object.assign(new Error('模型请求超过 120 秒，已自动超时'), {
+                  name: 'TimeoutError',
+                })
+              : err;
+          lastErr = normalizedErr;
+          if (
+            (!isRetryableError(normalizedErr) && !String(normalizedErr).includes('JSON')) ||
+            attempt === backoffs.length - 1
+          ) {
+            throw normalizedErr;
           }
         }
       }
@@ -326,7 +353,11 @@ export class ThreeMinistriesService {
           if (sv) secs.push({ provider: sec, verdict: sv });
         });
       }
-      verdicts.set(q.id, aggregateVerdicts(q, pv, secs));
+      const agg = aggregateVerdicts(q, pv, secs);
+      // 归一化后答案为空（如模型回复"无正确选项"，无法映射到任何选项字母/判断题 A/B）
+      // 视为无效结果，不落库、不记成功，交由上层计为失败以便人工复核。
+      if (!agg.answer.trim()) continue;
+      verdicts.set(q.id, agg);
     }
 
     return { verdicts, usage: totalUsage };

@@ -14,6 +14,10 @@ export interface LlmProviderRecord {
   temperature: number | null;
   requestParamsJson: string | null;
   createdAt: number;
+  /** 可选自定义单价（每百万 token，CNY）；三者齐全时用于用量成本估算。 */
+  priceHitPerM?: number | null;
+  priceMissPerM?: number | null;
+  priceOutPerM?: number | null;
 }
 
 export interface ChatMessage {
@@ -44,8 +48,16 @@ export interface ChatRequestOptions {
   messages: ChatMessage[];
   jsonMode?: boolean;
   maxTokens?: number;
+  timeoutMs?: number;
   reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
+function requestSignal(opts: Pick<ChatRequestOptions, 'signal' | 'timeoutMs'>): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+  return opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 }
 
 export function normalizeEndpoint(rawUrl: string, wireApi: WireApi = 'chat_completions'): string {
@@ -282,9 +294,13 @@ function buildResponsesRequestBody(
     stream: true,
     store: false,
   };
+  if (opts.maxTokens && !compat.noMaxOutputTokens) {
+    body.max_output_tokens = opts.maxTokens;
+  }
 
-  // Codex / ChatGPT Responses backends reject `max_output_tokens` and `text.format: json_object`;
-  // keep default payload strictly aligned with Codex CLI (users can still override via requestParamsJson).
+  // Some Codex-compatible backends reject max_output_tokens; the 400 fallback below retries
+  // without it. Providers that return opaque SSE errors can explicitly omit it with a null value
+  // in requestParamsJson.
   if (
     provider.temperature !== null &&
     provider.temperature !== undefined &&
@@ -328,8 +344,11 @@ function extractTextFromCompletedResponse(resp: Record<string, unknown>): {
 
 export function isRetryableError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
+  const name = err instanceof Error ? err.name : '';
   if (/\b(401|402|403|404|422)\b/.test(msg)) return false;
-  if (msg.includes('AbortError') || msg.includes('aborted')) return false;
+  // 用户主动取消（暂停/中止）不重试：AbortController.abort() 产生 AbortError。
+  // 注意：AbortSignal.timeout() 产生的是 TimeoutError（超时），应当可重试，不能与 AbortError 混为一谈。
+  if (name === 'AbortError' || msg.includes('AbortError') || msg.includes('aborted')) return false;
   return true;
 }
 
@@ -352,7 +371,7 @@ export class LlmClient {
           Authorization: `Bearer ${provider.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: opts.signal,
+        signal: requestSignal(opts),
       });
 
       if (!res.ok) {
@@ -536,7 +555,7 @@ export class LlmClient {
           Authorization: `Bearer ${provider.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: opts.signal,
+        signal: requestSignal(opts),
       });
 
       if (!res.ok) {
@@ -589,7 +608,7 @@ export class LlmClient {
         Authorization: `Bearer ${provider.apiKey}`,
       },
       body: JSON.stringify(body),
-      signal: opts.signal,
+      signal: requestSignal(opts),
     });
 
     if (!res.ok) {

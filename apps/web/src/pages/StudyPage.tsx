@@ -27,6 +27,7 @@ import { RichText } from '../components/RichText';
 import { ThreeMinistriesPanel } from '../components/ThreeMinistriesPanel';
 import { useStudyHeartbeat } from '../hooks/useStudyHeartbeat';
 import { api, streamSse } from '../lib/api';
+import { KEYS } from '../lib/shortcuts';
 
 const MODE_LABELS: Record<StudyMode, string> = {
   SEQUENTIAL: '标准做题',
@@ -63,13 +64,28 @@ export function StudyPage() {
   const [index, setIndex] = useState(0);
   const [finished, setFinished] = useState(false);
   const [roundAnswers, setRoundAnswers] = useState<
-    Record<number, { userAnswer: string; correct: boolean | null }>
+    Record<number, { userAnswer: string; correct: boolean | null; assisted?: boolean }>
   >({});
+
+  // 首次进入刷题页的一次性快捷键提示
+  const [showShortcutHint, setShowShortcutHint] = useState(false);
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((s) => setShowShortcutHint(s?.shortcutHintSeen === false))
+      .catch(() => {});
+  }, []);
+  const dismissShortcutHint = () => {
+    setShowShortcutHint(false);
+    void api.updateSettings({ shortcutHintSeen: true }).catch(() => {});
+  };
 
   // Per-question interactive state
   const [multiSelected, setMultiSelected] = useState<string[]>([]);
   const [subjectiveInput, setSubjectiveInput] = useState('');
   const [revealed, setRevealed] = useState(false);
+  // 本题是否手动点过「提前偷看答案」（与 revealed 分离，避免切题瞬间的旧状态串题）
+  const [peeked, setPeeked] = useState(false);
   const [cutting, setCutting] = useState(false);
   const [streak, setStreak] = useState(0);
 
@@ -142,6 +158,7 @@ export function StudyPage() {
     setMultiSelected([]);
     setSubjectiveInput(currentRecord?.userAnswer ?? '');
     setRevealed(mode === 'RECITE' || Boolean(currentRecord));
+    setPeeked(false);
     setCountdown(null);
     setCountdownPaused(false);
     setDeepError(null);
@@ -184,6 +201,8 @@ export function StudyPage() {
     async (answerStr: string) => {
       if (!current || isAnswered) return;
       const durationMs = Date.now() - questionStartRef.current;
+      // 背题模式默认展开答案；标准模式提前查看答案后再作答——只记为开卷练习，不计入正确率/错题本/掌握度。
+      const assisted = mode === 'RECITE' || (!isSubjective && peeked);
       const res = await api.submitAnswer({
         questionId: current.id,
         mode,
@@ -192,16 +211,18 @@ export function StudyPage() {
         durationMs,
         isRebrush,
         deferMastered: false,
+        assisted,
       });
       setRoundAnswers((prev) => ({
         ...prev,
         [current.id]: {
           userAnswer: answerStr,
           correct: res.correctKnown ? res.correct : null,
+          assisted,
         },
       }));
       setRevealed(true);
-      if (res.correctKnown) {
+      if (!assisted && res.correctKnown) {
         setStreak((s) => (res.correct ? s + 1 : 0));
       }
       if (mode === 'SPEED') {
@@ -209,13 +230,14 @@ export function StudyPage() {
         setCountdownPaused(false);
       }
     },
-    [current, isAnswered, isRebrush, mode, roundId, speedSeconds],
+    [current, isAnswered, isRebrush, isSubjective, mode, peeked, roundId, speedSeconds],
   );
 
   const handleSelfRate = useCallback(
     async (selfCorrect: boolean) => {
       if (!current || isAnswered) return;
       const durationMs = Date.now() - questionStartRef.current;
+      const assisted = mode === 'RECITE';
       await api.submitAnswer({
         questionId: current.id,
         mode,
@@ -226,13 +248,14 @@ export function StudyPage() {
         durationMs,
         isRebrush,
         deferMastered: false,
+        assisted,
       });
       setRoundAnswers((prev) => ({
         ...prev,
-        [current.id]: { userAnswer: subjectiveInput.trim(), correct: selfCorrect },
+        [current.id]: { userAnswer: subjectiveInput.trim(), correct: selfCorrect, assisted },
       }));
       setRevealed(true);
-      setStreak((s) => (selfCorrect ? s + 1 : 0));
+      if (!assisted) setStreak((s) => (selfCorrect ? s + 1 : 0));
       if (mode === 'SPEED') {
         setCountdown(speedSeconds);
         setCountdownPaused(false);
@@ -266,6 +289,14 @@ export function StudyPage() {
 
   const handleDeepSolve = async () => {
     if (!current || deepSolving) return;
+    if (
+      current.deepSolved &&
+      !window.confirm(
+        '重新深度精讲将再次调用模型并可能产生费用，并覆盖当前解析（旧解析会自动存档到「上一版解析」）。确定继续吗？',
+      )
+    ) {
+      return;
+    }
     const targetId = current.id;
     deepTargetIdRef.current = targetId;
     setDeepSolving(true);
@@ -333,33 +364,35 @@ export function StudyPage() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const key = e.key;
-      if (key === 'ArrowRight' || key.toLowerCase() === 'j') {
+      const matches = (list: readonly string[], k: string) =>
+        list.some((x) => x === k || x.toLowerCase() === k.toLowerCase());
+      if (matches(KEYS.next, key)) {
         e.preventDefault();
         goToIndex(index + 1);
         return;
       }
-      if (key === 'ArrowLeft' || key.toLowerCase() === 'k') {
+      if (matches(KEYS.prev, key)) {
         e.preventDefault();
         if (index > 0) goToIndex(index - 1);
         return;
       }
-      if (key.toLowerCase() === 'f') {
+      if (matches(KEYS.favorite, key)) {
         e.preventDefault();
         void handleToggleFavorite();
         return;
       }
-      if (key.toLowerCase() === 'x') {
+      if (matches(KEYS.kill, key)) {
         e.preventDefault();
         void handleToggleKill();
         return;
       }
-      if (key.toLowerCase() === 'i') {
+      if (matches(KEYS.askAi, key)) {
         e.preventDefault();
         setDrawerTab('ask');
         setMobileDrawerOpen(true);
         return;
       }
-      if (key === ' ' || key === 'Enter') {
+      if (matches(KEYS.submitOrReveal, key)) {
         e.preventDefault();
         if (current.type === 'MULTIPLE' && !isAnswered && multiSelected.length > 0) {
           void handleSubmitChoice([...multiSelected].sort().join(''));
@@ -431,7 +464,8 @@ export function StudyPage() {
   // Round Finished View ("本轮完卷")
   if (finished) {
     const entries = Object.entries(roundAnswers);
-    const known = entries.filter(([, v]) => v.correct !== null);
+    const assistedCnt = entries.filter(([, v]) => v.assisted).length;
+    const known = entries.filter(([, v]) => !v.assisted && v.correct !== null);
     const okCnt = known.filter(([, v]) => v.correct === true).length;
     const wrongIds = known.filter(([, v]) => v.correct === false).map(([id]) => Number(id));
     const acc = known.length > 0 ? Math.round((okCnt / known.length) * 100) : 0;
@@ -450,6 +484,11 @@ export function StudyPage() {
             <p className="text-sm text-[var(--text-soft)] mt-1">
               共 {questions.length} 题 · 已判分 {known.length} 题 · 正确 {okCnt} 题 · 正确率{' '}
               <strong className="text-[var(--ok)]">{acc}%</strong>
+              {assistedCnt > 0 && (
+                <span className="block text-xs text-[var(--text-faint)] mt-1">
+                  其中 {assistedCnt} 题为背题/查看答案后的开卷练习，不计入正确率与错题本
+                </span>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-3 pt-2">
@@ -486,6 +525,7 @@ export function StudyPage() {
     );
   }
 
+  const isAssisted = Boolean(currentRecord?.assisted);
   const progressPct = Math.round(((index + 1) / questions.length) * 100);
   const fillHintMatch =
     current.type === 'FILL' && current.answer && subjectiveInput.trim()
@@ -529,7 +569,10 @@ export function StudyPage() {
                 <p className="text-xs text-[var(--text-faint)]">作答后自动展开答案与深度解析</p>
                 <button
                   type="button"
-                  onClick={() => setRevealed(true)}
+                  onClick={() => {
+                    setPeeked(true);
+                    setRevealed(true);
+                  }}
                   className="tiyan-btn tiyan-btn-ghost px-3.5 py-1.5 text-xs"
                 >
                   提前偷看答案
@@ -545,12 +588,20 @@ export function StudyPage() {
                       {current.answer ?? '（暂无参考答案）'}
                     </div>
                   </div>
-                  {currentRecord && currentRecord.correct === null && (
+                  {currentRecord && currentRecord.correct === null && !isAssisted && (
                     <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--warn-soft)] text-[var(--warn)]">
                       无答案 · 不计入错题
                     </span>
                   )}
                 </div>
+
+                {revealed && !isAnswered && !isSubjective && (
+                  <div className="rounded-lg border border-[var(--warn)] bg-[var(--warn-soft)] px-3 py-2 text-[11px] leading-relaxed text-[var(--warn)]">
+                    {mode === 'RECITE'
+                      ? '背题模式已展开答案：本题作答仅记为开卷练习，不计入正确率、错题本与掌握度。'
+                      : '已提前查看答案：现在作答仅记为开卷练习，不计入正确率、错题本与掌握度。'}
+                  </div>
+                )}
 
                 {/* Three-Ministries Pavilion & Conflict Resolution */}
                 <ThreeMinistriesPanel question={current} onUpdated={updateCurrentQuestion} />
@@ -580,6 +631,16 @@ export function StudyPage() {
                       </div>
                     ) : (
                       <p className="text-xs text-[var(--text-faint)]">暂无解析，可点击下方「AI 深度解题」实时推演。</p>
+                    )}
+                    {current.previousAnalysis && (
+                      <details className="rounded-lg bg-[var(--bg-sunken)] px-3 py-2 text-xs text-[var(--text-soft)]">
+                        <summary className="cursor-pointer select-none font-medium">
+                          查看上一版解析（覆盖前自动存档）
+                        </summary>
+                        <div className="mt-2 pt-2 border-t border-[var(--line)] leading-relaxed">
+                          <RichText content={current.previousAnalysis} />
+                        </div>
+                      </details>
                     )}
                   </div>
                 )}
@@ -671,12 +732,18 @@ export function StudyPage() {
           <div className="space-y-3">
             <div className="text-xs text-[var(--text-faint)]">
               已作答 {Object.keys(roundAnswers).length} / {questions.length} 题（点击题号直跳）
+              {Object.values(roundAnswers).some((r) => r.assisted) && (
+                <span className="block text-[11px] mt-0.5">
+                  其中 {Object.values(roundAnswers).filter((r) => r.assisted).length} 题为开卷练习，不计分
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-6 gap-1.5">
               {questions.map((q, idx) => {
                 const rec = roundAnswers[q.id];
                 let style = 'border-[var(--line-strong)] bg-[var(--bg-surface)] text-[var(--text-soft)]';
-                if (rec?.correct === true) style = 'border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)]';
+                if (rec?.assisted) style = 'border-[var(--line-strong)] bg-[var(--bg-sunken)] text-[var(--text-faint)]';
+                else if (rec?.correct === true) style = 'border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)]';
                 else if (rec?.correct === false) style = 'border-[var(--err)] bg-[var(--err-soft)] text-[var(--err)]';
                 else if (rec) style = 'border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]';
                 return (
@@ -717,8 +784,15 @@ export function StudyPage() {
               <ArrowLeft className="h-4 w-4" />
             </button>
             <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">
-                {MODE_LABELS[mode]} · {index + 1} / {questions.length}
+              <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                <span className="truncate">
+                  {MODE_LABELS[mode]} · {index + 1} / {questions.length}
+                </span>
+                {mode === 'RECITE' && (
+                  <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[var(--warn-soft)] text-[var(--warn)]">
+                    开卷练习 · 不计分
+                  </span>
+                )}
               </div>
               {current.chapter && (
                 <div className="text-[11px] text-[var(--text-faint)] truncate">{current.chapter}</div>
@@ -789,6 +863,25 @@ export function StudyPage() {
         </div>
       </div>
 
+      {showShortcutHint && (
+        <div className="px-4 sm:px-8 pt-3">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs">
+            <span className="text-[var(--text-soft)]">
+              本页支持全键盘操作：数字/字母选选项、方向键翻题、F 收藏、X 斩题、I 问 AI；按
+              <kbd className="mx-1 font-mono px-1.5 py-0.5 rounded border border-[var(--line-strong)] bg-[var(--bg-surface)]">?</kbd>
+              查看全部快捷键。
+            </span>
+            <button
+              type="button"
+              onClick={dismissShortcutHint}
+              className="shrink-0 font-semibold text-[var(--accent-deep)] hover:underline"
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Split-Desk Grid: Left 68ch Exam Sheet + Right "研墨侧牍" */}
       <div className="flex-1 flex min-h-0">
         {/* Left Exam Paper Column */}
@@ -825,15 +918,23 @@ export function StudyPage() {
                 )}
               </div>
 
-              {currentRecord && currentRecord.correct !== null && (
+              {currentRecord && (isAssisted || currentRecord.correct !== null) && (
                 <span
                   className="tiyan-seal text-xs"
-                  style={{
-                    borderColor: currentRecord.correct ? 'var(--ok)' : 'var(--err)',
-                    color: currentRecord.correct ? 'var(--ok)' : 'var(--err)',
-                  }}
+                  style={
+                    isAssisted
+                      ? { borderColor: 'var(--line-strong)', color: 'var(--text-soft)' }
+                      : {
+                          borderColor: currentRecord.correct ? 'var(--ok)' : 'var(--err)',
+                          color: currentRecord.correct ? 'var(--ok)' : 'var(--err)',
+                        }
+                  }
                 >
-                  {currentRecord.correct ? '中 · 答对' : '误 · 记错'}
+                  {isAssisted
+                    ? '阅 · 已看答案'
+                    : currentRecord.correct
+                      ? '中 · 答对'
+                      : '误 · 记错'}
                 </span>
               )}
             </div>
@@ -867,7 +968,8 @@ export function StudyPage() {
                     (isAnswered &&
                       currentRecord?.userAnswer.toUpperCase().includes(opt.key.toUpperCase())) ||
                     (!isAnswered && multiSelected.includes(opt.key));
-                  const isWrongChosen = isAnswered && isChosen && !isCorrectOpt && currentRecord?.correct !== null;
+                  const isWrongChosen =
+                    isAnswered && !isAssisted && isChosen && !isCorrectOpt && currentRecord?.correct !== null;
 
                   let cls =
                     'border-[var(--line-strong)] bg-[var(--bg-surface)] hover:border-[var(--accent)] hover:bg-[var(--bg-sunken)]';
@@ -1000,7 +1102,11 @@ export function StudyPage() {
             {/* Speed Mode Auto-Advance Bar */}
             {countdown !== null && (
               <div className="flex items-center justify-between rounded-xl bg-[var(--accent-soft)] px-4 py-2 text-xs text-[var(--accent-deep)]">
-                <span>速刷倒计时：{countdown} 秒后自动进入下一题</span>
+                <span>
+                  {countdownPaused
+                    ? `已暂停 · 剩余 ${countdown} 秒后自动进入下一题`
+                    : `速刷倒计时：${countdown} 秒后自动进入下一题`}
+                </span>
                 <button
                   type="button"
                   onClick={() => setCountdownPaused((p) => !p)}
@@ -1022,8 +1128,8 @@ export function StudyPage() {
               >
                 <ArrowLeft className="h-4 w-4" /> 上一题
               </button>
-              <span className="hidden xl:inline text-[11px] text-[var(--text-faint)] text-center">
-                快捷键：1–6 选答 · ←/→ 切题 · Space 下一题 · F 收藏 · X 斩题 · I 问 AI
+              <span className="hidden xl:inline text-[10px] text-[var(--text-faint)] text-center whitespace-nowrap">
+                快捷键 1–6 选答 · ←/→ 切题 · F 收藏 · X 斩题 · I 问 AI
               </span>
               <button
                 type="button"

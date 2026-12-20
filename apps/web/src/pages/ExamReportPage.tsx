@@ -20,6 +20,7 @@ export function ExamReportPage() {
 
   const wrongItems = report.items.filter((i) => i.correctKnown && !i.correct);
   const pendingSubjective = report.items.filter((i) => i.needsSelfGrade);
+  const unansweredCount = report.unansweredCount ?? report.items.filter((i) => i.unanswered).length;
   const slowSet = new Set(report.slowWrongIds);
 
   const handleSelfGrade = async (questionId: number, correct: boolean) => {
@@ -58,10 +59,18 @@ export function ExamReportPage() {
             <div className="flex flex-wrap gap-4 text-xs text-[var(--text-soft)] pt-1">
               <span>总题 {report.totalCount}</span>
               <span>已判 {report.gradedCount}</span>
-              <span className="text-[var(--ok)] font-semibold">正确 {report.correctCount}</span>
-              <span className="text-[var(--err)] font-semibold">错题 {wrongItems.length}</span>
+              <span className="text-[var(--ok)] font-semibold">答对 {report.correctCount}</span>
+              <span className="text-[var(--err)] font-semibold">答错 {report.wrongCount ?? wrongItems.length}</span>
+              {unansweredCount > 0 && (
+                <span className="text-[var(--text-faint)]">未作答 {unansweredCount}</span>
+              )}
               <span>用时 {Math.max(1, Math.round(report.durationMs / 60000))} 分钟</span>
             </div>
+            {unansweredCount > 0 && (
+              <p className="text-[11px] text-[var(--text-faint)]">
+                提示：未作答的 {unansweredCount} 题按 0 分计入总分，但不计入正确率、不进错题本。
+              </p>
+            )}
           </div>
         </div>
 
@@ -158,10 +167,14 @@ export function ExamReportPage() {
       {/* Wrong Items List + Slow-Wrong Highlights */}
       <section className="tiyan-card p-5 space-y-3">
         <h2 className="tiyan-heading text-lg font-bold">
-          错题清单（{wrongItems.length} 题 · 点击直达单题精览）
+          答错清单（{wrongItems.length} 题 · 点击直达单题精览）
         </h2>
         {wrongItems.length === 0 ? (
-          <p className="text-sm text-[var(--ok)]">本卷暂无错题，稳如磐石！</p>
+          <p className="text-sm text-[var(--ok)]">
+            {unansweredCount > 0
+              ? '本卷没有答错的题；未作答的题不计入错题，可稍后单独练习。'
+              : '本卷暂无错题，稳如磐石！'}
+          </p>
         ) : (
           <div className="space-y-2.5">
             {wrongItems.map((it) => (

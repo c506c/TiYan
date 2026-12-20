@@ -5,11 +5,27 @@ import type { QuestionDto } from '@tiyan/shared';
 import { RichText } from '../components/RichText';
 import { api } from '../lib/api';
 
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
+  );
+}
+
+function highlight(text: string, query: string): string {
+  const q = query.trim();
+  if (!q) return escapeHtml(text);
+  const escaped = escapeHtml(text);
+  const escapedQ = escapeHtml(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return escaped.replace(new RegExp(escapedQ, 'gi'), (m) => `<mark class="search-hit">${m}</mark>`);
+}
+
 export function SearchPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [query, setQuery] = useState(params.get('q') ?? '');
-  const [hits, setHits] = useState<(QuestionDto & { bankName: string })[]>([]);
+  const [hits, setHits] = useState<
+    (QuestionDto & { bankName: string; matchFields: string[]; matchSnippet: string | null })[]
+  >([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -28,6 +44,7 @@ export function SearchPage() {
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 space-y-5">
+      <style>{`.search-hit{background:var(--warn-soft);color:var(--warn);border-radius:2px;padding:0 1px;font-weight:600}`}</style>
       <h1 className="tiyan-heading text-2xl font-bold">全库检索</h1>
       <form
         onSubmit={(e) => {
@@ -58,23 +75,45 @@ export function SearchPage() {
       )}
 
       <div className="space-y-3">
-        {hits.map((h) => (
-          <div
-            key={h.id}
-            onClick={() => navigate(`/questions/${h.id}`)}
-            className="tiyan-card p-4 cursor-pointer hover:border-[var(--accent)] transition space-y-1.5"
-          >
-            <div className="flex items-center justify-between text-xs text-[var(--text-faint)]">
-              <span>
-                {h.bankName} {h.chapter ? `· ${h.chapter}` : ''}
-              </span>
-              <span>#{h.orderInBank}</span>
+        {hits.map((h) => {
+          const q = params.get('q') ?? '';
+          return (
+            <div
+              key={h.id}
+              onClick={() => navigate(`/questions/${h.id}`)}
+              className="tiyan-card p-4 cursor-pointer hover:border-[var(--accent)] transition space-y-2"
+            >
+              <div className="flex items-center justify-between text-xs text-[var(--text-faint)] gap-2">
+                <span className="truncate">
+                  {h.bankName} {h.chapter ? `· ${h.chapter}` : ''}
+                </span>
+                <span className="shrink-0">#{h.orderInBank}</span>
+              </div>
+              <div className="text-sm line-clamp-2">
+                <RichText content={h.stem} allowDisplay={false} />
+              </div>
+              {h.matchFields && h.matchFields.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-faint)]">命中于：</span>
+                  {h.matchFields.map((f) => (
+                    <span
+                      key={f}
+                      className="px-1.5 py-0.5 rounded-full text-[11px] bg-[var(--accent-soft)] text-[var(--accent-deep)]"
+                    >
+                      {f}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {h.matchSnippet && (
+                <div
+                  className="text-xs text-[var(--text-soft)] bg-[var(--bg-sunken)] rounded-lg px-3 py-1.5 line-clamp-2"
+                  dangerouslySetInnerHTML={{ __html: highlight(h.matchSnippet, q) }}
+                />
+              )}
             </div>
-            <div className="text-sm line-clamp-2">
-              <RichText content={h.stem} allowDisplay={false} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

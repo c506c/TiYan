@@ -73,6 +73,41 @@ describe('judgeAnswer', () => {
       correctKnown: false,
     });
   });
+
+  it('accepts a leading option letter followed by an explanation (D。因为… / B. 文本)', () => {
+    const q = {
+      type: 'SINGLE' as const,
+      answer: 'D',
+      options: [
+        { key: 'A', text: '甲' },
+        { key: 'B', text: '乙' },
+        { key: 'C', text: '丙' },
+        { key: 'D', text: '丁' },
+      ],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, 'D。因为教材主线').correct).toBe(true);
+    expect(judgeAnswer(q, 'D. 因为教材主线').correct).toBe(true);
+    expect(judgeAnswer(q, 'B. 1949年').correct).toBe(false);
+    // 大量多选题字母 + 解释也应取首 token
+    expect(judgeAnswer({ ...q, type: 'MULTIPLE', answer: 'BD' }, 'BD（两项正确）').correct).toBe(true);
+  });
+
+  it('grades JUDGE answers stored as A/B or 正确/错误 consistently', () => {
+    const q = {
+      type: 'JUDGE' as const,
+      answer: 'A',
+      options: [
+        { key: 'A', text: '正确' },
+        { key: 'B', text: '错误' },
+      ],
+      sharedOptions: [],
+    };
+    expect(judgeAnswer(q, '正确').correct).toBe(true);
+    expect(judgeAnswer(q, 'A').correct).toBe(true);
+    expect(judgeAnswer(q, '错误').correct).toBe(false);
+    expect(judgeAnswer({ ...q, answer: '错误' }, 'B').correct).toBe(true);
+  });
 });
 
 describe('A3/B atomic shuffle and exam sampling', () => {

@@ -223,4 +223,62 @@ describe('Study sessions, exam runs, wrongbook/kill state machine, and stats', (
     expect(overview.heatmap.length).toBe(16 * 7);
     expect(overview.bankStats.length).toBe(1);
   });
+
+  it('does not count unanswered exam items as wrong answers or add them to the wrongbook', async () => {
+    const { app, db } = setupApp();
+    const seed = await (await app.request('/api/banks/seed-sample', { method: 'POST' })).json();
+
+    const exam = await (
+      await app.request('/api/exams', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ bankId: seed.id, filter: {}, count: 5 }),
+      })
+    ).json();
+    expect(exam.questions).toHaveLength(5);
+
+    // 只作答 1 道有参考答案的客观题，其余留空
+    const answered = exam.questions.find(
+      (q: { type: string; answer: string | null }) =>
+        ['SINGLE', 'MULTIPLE', 'JUDGE'].includes(q.type) && q.answer,
+    );
+    expect(answered).toBeTruthy();
+    const report = await (
+      await app.request(`/api/exams/${exam.id}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          durationMs: 10_000,
+          answers: { [answered.id]: { userAnswer: 'B', durationMs: 3000 } },
+        }),
+      })
+    ).json();
+
+    expect(report.totalCount).toBe(5);
+    expect(report.gradedCount).toBe(1); // 只有作答的 1 题被判分
+    expect(report.unansweredCount).toBe(4); // 4 题未作答
+    expect(report.wrongCount).toBeLessThanOrEqual(1); // 未作答不算答错
+    expect(report.items.filter((i: { unanswered: boolean }) => i.unanswered)).toHaveLength(4);
+
+    // 未作答的题不应进入错题本
+    const unansweredIds = report.items
+      .filter((i: { unanswered: boolean }) => i.unanswered)
+      .map((i: { question: { id: number } }) => i.question.id);
+    const wrongRows = db
+      .prepare(`SELECT question_id FROM wrong_records WHERE question_id IN (${unansweredIds.map(() => '?').join(',')})`)
+      .all(...unansweredIds) as { question_id: number }[];
+    expect(wrongRows).toHaveLength(0);
+  });
+
+  it('returns matchFields and matchSnippet for search hits', async () => {
+    const { app } = setupApp();
+    await app.request('/api/banks/seed-sample', { method: 'POST' });
+    const hits = await (await app.request('/api/search?q=%E7%BB%86%E8%83%9E')).json();
+    expect(Array.isArray(hits)).toBe(true);
+    for (const h of hits) {
+      expect(Array.isArray(h.matchFields)).toBe(true);
+      expect(h.matchFields.length).toBeGreaterThan(0);
+      expect(h.matchSnippet === null || typeof h.matchSnippet === 'string').toBe(true);
+    }
+  });
 });

@@ -78,7 +78,7 @@ export class BankRepo {
     const answeredRows = this.db
       .prepare(
         `SELECT bank_id, COUNT(DISTINCT question_id) AS done_cnt
-         FROM attempt_records WHERE owner_id = ? GROUP BY bank_id`,
+         FROM attempt_records WHERE owner_id = ? AND assisted = 0 GROUP BY bank_id`,
       )
       .all(ownerId) as { bank_id: number; done_cnt: number }[];
     const doneMap = new Map(answeredRows.map((x) => [x.bank_id, x.done_cnt]));
@@ -135,6 +135,7 @@ export class BankRepo {
     killedCount: number;
     wrongCount: number;
     favoriteCount: number;
+    conflictCount: number;
   } | null {
     const all = this.listBanks(ownerId);
     const bank = all.find((b) => b.id === bankId);
@@ -157,13 +158,14 @@ export class BankRepo {
         killedCount: 0,
         wrongCount: 0,
         favoriteCount: 0,
+        conflictCount: 0,
       };
     }
 
     const placeholders = targetIds.map(() => '?').join(',');
     const qRows = this.db
       .prepare(
-        `SELECT chapter, type, subtype, source_page, answer, ai_generated
+        `SELECT chapter, type, subtype, source_page, answer, ai_generated, original_answer, answer_verified
          FROM questions WHERE owner_id = ? AND bank_id IN (${placeholders})
          ORDER BY bank_id ASC, order_in_bank ASC`,
       )
@@ -174,6 +176,8 @@ export class BankRepo {
       source_page: number | null;
       answer: string | null;
       ai_generated: number;
+      original_answer: string | null;
+      answer_verified: number;
     }[];
 
     const chapterMap = new Map<string, ChapterSummary>();
@@ -181,6 +185,7 @@ export class BankRepo {
     const subtypes: Record<string, number> = {};
     let answerCoverageCount = 0;
     let aiCoverageCount = 0;
+    let conflictCount = 0;
 
     for (const q of qRows) {
       const chName = q.chapter?.trim() || '未分章节';
@@ -202,6 +207,7 @@ export class BankRepo {
       }
       if (q.answer && q.answer.trim()) answerCoverageCount++;
       if (q.ai_generated) aiCoverageCount++;
+      if (!q.answer_verified && q.original_answer && q.original_answer.trim()) conflictCount++;
     }
 
     const killedCount = (
@@ -235,6 +241,7 @@ export class BankRepo {
       killedCount,
       wrongCount,
       favoriteCount,
+      conflictCount,
     };
   }
 
@@ -479,7 +486,7 @@ export class BankRepo {
       }
       if (status === 'UNDONE') {
         conditions.push(
-          `NOT EXISTS (SELECT 1 FROM attempt_records ar WHERE ar.owner_id = q.owner_id AND ar.question_id = q.id)`,
+          `NOT EXISTS (SELECT 1 FROM attempt_records ar WHERE ar.owner_id = q.owner_id AND ar.question_id = q.id AND ar.assisted = 0)`,
         );
       } else if (status === 'WRONG') {
         conditions.push(
@@ -488,6 +495,11 @@ export class BankRepo {
       } else if (status === 'FAVORITE') {
         conditions.push(
           `EXISTS (SELECT 1 FROM favorites fav WHERE fav.owner_id = q.owner_id AND fav.question_id = q.id)`,
+        );
+      } else if (status === 'CONFLICT') {
+        // AI 生成答案与题库原答案冲突、等待人工复核的题目
+        conditions.push(
+          `(q.answer_verified = 0 AND q.original_answer IS NOT NULL AND TRIM(q.original_answer) <> '')`,
         );
       }
     }

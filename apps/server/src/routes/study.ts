@@ -28,6 +28,7 @@ const answerSchema = z.object({
   durationMs: z.number().optional(),
   isRebrush: z.boolean().optional(),
   deferMastered: z.boolean().optional(),
+  assisted: z.boolean().optional(),
 });
 
 export function createStudyRoutes(deps: { studyRepo: StudyRepo }) {

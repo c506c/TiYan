@@ -174,8 +174,8 @@ export class BackupService {
          (owner_id, bank_id, order_in_bank, chapter, type, subtype, case_group_id, stem, shared_stem,
           shared_options_json, options_json, source_page, answer, original_answer, ai_answer,
           answer_verified, deep_solved, minimal_solved, analysis, ai_generated, confidence, agreement,
-          dissent_json, ask_chat_json, notes_json, images_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          dissent_json, ask_chat_json, notes_json, images_json, created_at, analysis_prev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const q of payload.questions) {
         const newBankId = bankIdMap.get(Number(q.bank_id));
@@ -208,6 +208,7 @@ export class BackupService {
           String(q.notes_json ?? '[]'),
           String(q.images_json ?? '[]'),
           Number(q.created_at ?? Date.now()),
+          (q.analysis_prev as string | null) ?? null,
         );
         qIdMap.set(Number(q.id), Number(res.lastInsertRowid));
       }
@@ -272,8 +273,8 @@ export class BackupService {
       const insExam = db.prepare(
         `INSERT INTO exam_runs
          (id, owner_id, bank_id, bank_name, filter_json, question_ids_json, answers_json, status,
-          total_count, graded_count, correct_count, score, duration_ms, created_at, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          total_count, graded_count, correct_count, score, duration_ms, created_at, submitted_at, current_index)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const ex of payload.exam_runs ?? []) {
         const nb = bankIdMap.get(Number(ex.bank_id));
@@ -286,7 +287,7 @@ export class BackupService {
         const newRunId = collision ? crypto.randomUUID() : oldRunId;
         runIdMap.set(oldRunId, newRunId);
         const remappedQIds = remapIdList(ex.question_ids_json, qIdMap);
-        const remappedAnswers: Record<string, string> = {};
+        const remappedAnswers: Record<string, unknown> = {};
         try {
           const parsedAns =
             typeof ex.answers_json === 'string'
@@ -295,7 +296,12 @@ export class BackupService {
           if (parsedAns && typeof parsedAns === 'object') {
             for (const [k, v] of Object.entries(parsedAns as Record<string, unknown>)) {
               const nq = qIdMap.get(Number(k));
-              if (nq !== undefined) remappedAnswers[String(nq)] = String(v ?? '');
+              if (nq === undefined) continue;
+              if (v && typeof v === 'object') {
+                remappedAnswers[String(nq)] = v;
+              } else {
+                remappedAnswers[String(nq)] = String(v ?? '');
+              }
             }
           }
         } catch {
@@ -317,13 +323,14 @@ export class BackupService {
           Number(ex.duration_ms ?? 0),
           Number(ex.created_at ?? Date.now()),
           ex.submitted_at != null ? Number(ex.submitted_at) : null,
+          Number(ex.current_index ?? 0),
         );
       }
 
       const insAttempt = db.prepare(
         `INSERT INTO attempt_records
-         (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at, assisted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const a of payload.attempt_records ?? []) {
         const nb = bankIdMap.get(Number(a.bank_id));
@@ -343,6 +350,7 @@ export class BackupService {
           mappedRun,
           Number(a.duration_ms ?? 0),
           Number(a.answered_at ?? Date.now()),
+          Number(a.assisted ?? 0),
         );
       }
 

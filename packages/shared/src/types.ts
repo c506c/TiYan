@@ -87,7 +87,7 @@ export const StudyFilterSchema = z.object({
   types: z.array(QuestionTypeSchema).default([]),
   subtypes: z.array(z.string()).default([]),
   status: z
-    .enum(['ALL', 'UNDONE', 'WRONG', 'FAVORITE', 'UNKILLED', 'KILLED'])
+    .enum(['ALL', 'UNDONE', 'WRONG', 'FAVORITE', 'UNKILLED', 'KILLED', 'CONFLICT'])
     .default('ALL'),
   questionIds: z.array(z.number().int()).default([]),
 });
@@ -143,6 +143,7 @@ export const ShuaQuestionJsonSchema = z.object({
   aiAnswer: z.string().nullable().optional(),
   answerVerified: nullishBool(false),
   analysis: z.string().nullable().optional(),
+  previousAnalysis: z.string().nullable().optional(),
   sourcePage: z.number().int().nullable().optional(),
   aiGenerated: nullishBool(false),
   deepSolved: nullishBool(false),
@@ -270,6 +271,8 @@ export interface QuestionDto {
   deepSolved: boolean;
   minimalSolved: boolean;
   analysis: string | null;
+  /** 覆盖前的上一版解析（重新生成/深度精讲时自动存档，可对比/回退） */
+  previousAnalysis?: string | null;
   aiGenerated: boolean;
   confidence: number | null;
   agreement: string | null;

@@ -258,6 +258,42 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE llm_providers ADD COLUMN wire_api TEXT NOT NULL DEFAULT 'chat_completions';
     `,
   },
+  {
+    version: 4,
+    name: '004_generate_jobs_conflict_count',
+    sql: `
+      ALTER TABLE generate_jobs ADD COLUMN conflict_count INTEGER NOT NULL DEFAULT 0;
+      UPDATE generate_jobs
+      SET conflict_count = (
+        SELECT COUNT(*)
+        FROM questions
+        WHERE questions.owner_id = generate_jobs.owner_id
+          AND questions.bank_id = generate_jobs.bank_id
+          AND questions.ai_generated = 1
+          AND questions.answer_verified = 0
+          AND questions.original_answer IS NOT NULL
+      );
+    `,
+  },
+  {
+    version: 5,
+    name: '005_llm_providers_custom_pricing',
+    sql: `
+      ALTER TABLE llm_providers ADD COLUMN price_hit_per_m REAL;
+      ALTER TABLE llm_providers ADD COLUMN price_miss_per_m REAL;
+      ALTER TABLE llm_providers ADD COLUMN price_out_per_m REAL;
+    `,
+  },
+  {
+    version: 6,
+    name: '006_p0_reliability_columns',
+    sql: `
+      ALTER TABLE attempt_records ADD COLUMN assisted INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE exam_runs ADD COLUMN current_index INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE questions ADD COLUMN analysis_prev TEXT;
+      ALTER TABLE generate_jobs ADD COLUMN failed_ids_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];
 
 export function runMigrations(db: AppDb): number {

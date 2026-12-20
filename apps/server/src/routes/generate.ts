@@ -12,6 +12,14 @@ const startGenerateSchema = z.object({
   reasoningEffort: ReasoningEffortSchema.default('low'),
   useThreeMinistries: z.boolean().default(false),
   waitForCompletion: z.boolean().optional(),
+  questionIds: z.array(z.number().int()).optional(),
+});
+
+const previewGenerateSchema = z.object({
+  scope: GenerateScopeSchema.default('MISSING'),
+  chapters: z.array(z.string()).default([]),
+  reasoningEffort: ReasoningEffortSchema.default('low'),
+  useThreeMinistries: z.boolean().default(false),
 });
 
 export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
@@ -20,6 +28,18 @@ export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
   app.get('/:bankId', (c) => {
     const bankId = Number(c.req.param('bankId'));
     return c.json(deps.worker.getJob(c.get('ownerId'), bankId));
+  });
+
+  app.post('/:bankId/preview', async (c) => {
+    const ownerId = c.get('ownerId');
+    const bankId = Number(c.req.param('bankId'));
+    const body = previewGenerateSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    try {
+      return c.json(deps.worker.preview(ownerId, { bankId, ...body.data }));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
   });
 
   app.post('/:bankId/start', async (c) => {

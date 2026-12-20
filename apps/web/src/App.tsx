@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { BankDetailPage } from './pages/BankDetailPage';
+import { ConflictReviewPage } from './pages/ConflictReviewPage';
 import { EditorPage } from './pages/EditorPage';
 import { ExamPage } from './pages/ExamPage';
 import { ExamReportPage } from './pages/ExamReportPage';
@@ -22,6 +23,7 @@ export function App() {
         <Route path="/banks/:id" element={<BankDetailPage />} />
         <Route path="/banks/:id/editor" element={<EditorPage />} />
         <Route path="/banks/:id/generate" element={<GeneratePage />} />
+        <Route path="/banks/:id/review" element={<ConflictReviewPage />} />
         <Route path="/study/:bankId/:mode" element={<StudyPage />} />
         <Route path="/exam/:runId" element={<ExamPage />} />
         <Route path="/exam-report/:runId" element={<ExamReportPage />} />

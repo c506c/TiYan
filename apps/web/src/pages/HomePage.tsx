@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Archive,
   BookOpen,
+  ClipboardCheck,
   FileUp,
   FolderPlus,
   Layers,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { BankDto } from '@tiyan/shared';
 import { api, type StatsOverviewDto } from '../lib/api';
+import { OnboardingCard } from '../components/OnboardingCard';
 
 const SPINE_COLORS = ['#D97757', '#3F6B4A', '#2C5E8A', '#8E5A3C', '#6B4C8C', '#B37E20'];
 
@@ -24,7 +26,12 @@ export function HomePage() {
   const [banks, setBanks] = useState<BankDto[]>([]);
   const [stats, setStats] = useState<StatsOverviewDto | null>(null);
   const [latest, setLatest] = useState<Awaited<ReturnType<typeof api.getLatestProgress>>>(null);
+  const [unfinishedExam, setUnfinishedExam] = useState<
+    Awaited<ReturnType<typeof api.listExams>>[number] | null
+  >(null);
   const [loading, setLoading] = useState(true);
+  const [providerCount, setProviderCount] = useState(0);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
   const [seeding, setSeeding] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
 
@@ -42,14 +49,20 @@ export function HomePage() {
   const reload = async () => {
     setLoading(true);
     try {
-      const [b, s, l] = await Promise.all([
+      const [b, s, l, providers, settings, exams] = await Promise.all([
         api.listBanks(),
         api.getStatsOverview(8).catch(() => null),
         api.getLatestProgress().catch(() => null),
+        api.listProviders().catch(() => []),
+        api.getSettings().catch(() => null),
+        api.listExams().catch(() => []),
       ]);
       setBanks(b);
       setStats(s);
       setLatest(l);
+      setProviderCount(providers.length);
+      setOnboardingDismissed(settings?.onboardingDismissed ?? true);
+      setUnfinishedExam(exams.find((e) => e.status === 'IN_PROGRESS') ?? null);
     } finally {
       setLoading(false);
     }
@@ -342,6 +355,40 @@ export function HomePage() {
         )}
       </div>
 
+      {/* Unfinished Exam Draft Prompt */}
+      {unfinishedExam && (
+        <div
+          className="tiyan-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          style={{ borderColor: 'var(--warn)', backgroundColor: 'var(--warn-soft)' }}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <span
+              className="h-9 w-9 rounded-lg flex items-center justify-center shrink-0"
+              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--warn)' }}
+            >
+              <ClipboardCheck className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-bold">有一场模拟考尚未交卷</div>
+              <div className="text-xs text-[var(--text-soft)] mt-0.5">
+                {unfinishedExam.bankName} · 已答 {unfinishedExam.answeredCount}/{unfinishedExam.totalCount} 题
+                {unfinishedExam.durationMs > 0
+                  ? ` · 已用时 ${Math.max(1, Math.round(unfinishedExam.durationMs / 60000))} 分钟`
+                  : ''}
+                {' '}· 草稿已自动保存
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate(`/exam/${unfinishedExam.id}`)}
+            className="tiyan-btn tiyan-btn-primary px-4 py-2 text-sm shrink-0"
+          >
+            <Play className="h-4 w-4" /> 继续作答
+          </button>
+        </div>
+      )}
+
       {/* Cold-Start Empty State */}
       {!loading && banks.length === 0 && (
         <div className="tiyan-card p-10 text-center space-y-5 max-w-2xl mx-auto">
@@ -381,6 +428,17 @@ export function HomePage() {
             </button>
           </div>
         </div>
+      )}
+
+      {!loading && (
+        <OnboardingCard
+          bankCount={banks.length}
+          providerCount={providerCount}
+          totalAttempts={stats?.totalAttempts ?? 0}
+          dismissed={onboardingDismissed}
+          bankId={banks[0]?.id ?? null}
+          onDismissed={() => setOnboardingDismissed(true)}
+        />
       )}
 
       {/* Pinned Desk Shelf */}

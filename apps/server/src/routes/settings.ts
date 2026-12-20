@@ -14,6 +14,8 @@ const DEFAULT_SETTINGS = {
   useThreeMinistries: false,
   reducedMotion: false,
   customPrompts: {} as Record<string, string>,
+  onboardingDismissed: false,
+  shortcutHintSeen: false,
 };
 
 const updateSettingsSchema = z.object({
@@ -25,6 +27,8 @@ const updateSettingsSchema = z.object({
   useThreeMinistries: z.boolean().optional(),
   reducedMotion: z.boolean().optional(),
   customPrompts: z.record(z.string()).optional(),
+  onboardingDismissed: z.boolean().optional(),
+  shortcutHintSeen: z.boolean().optional(),
 });
 
 export function createSettingsRoutes(deps: { db: AppDb }) {

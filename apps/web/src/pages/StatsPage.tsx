@@ -8,6 +8,7 @@ export function StatsPage() {
   const [weeks, setWeeks] = useState<8 | 16 | 32>(16);
   const [stats, setStats] = useState<StatsOverviewDto | null>(null);
   const [selectedDay, setSelectedDay] = useState<StatsOverviewDto['heatmap'][number] | null>(null);
+  const [milestoneDismissed, setMilestoneDismissed] = useState(false);
 
   useEffect(() => {
     api.getStatsOverview(weeks).then((s) => {
@@ -38,6 +39,40 @@ export function StatsPage() {
 
   const maxAttempts = Math.max(1, ...stats.heatmap.map((d) => d.attempts));
 
+  // 连续打卡：从今天（或昨天，给今天留一次机会）往前数连续有答题的天数
+  const active = stats.heatmap.map((d) => d.attempts > 0);
+  let currentStreak = 0;
+  let startIdx = active.length - 1;
+  if (!active[startIdx] && active.length > 1 && active[active.length - 2]) startIdx -= 1;
+  if (active[startIdx]) {
+    for (let i = startIdx; i >= 0 && active[i]; i--) currentStreak++;
+  }
+  let bestStreak = 0;
+  let run = 0;
+  for (const a of active) {
+    run = a ? run + 1 : 0;
+    if (run > bestStreak) bestStreak = run;
+  }
+  const activeDays = active.filter(Boolean).length;
+
+  // 轻量里程碑：只给一条不打断的提示，不做勋章墙
+  const MILESTONES = [
+    { id: 'first', label: '开篇落墨 · 完成第一道题', hit: stats.totalAttempts >= 1 },
+    { id: 'q10', label: '渐入佳境 · 累计 10 题', hit: stats.totalAttempts >= 10 },
+    { id: 'q100', label: '百题砚耕 · 累计 100 题', hit: stats.totalAttempts >= 100 },
+    { id: 'q500', label: '卷帙浩繁 · 累计 500 题', hit: stats.totalAttempts >= 500 },
+    { id: 's3', label: '三日不辍 · 连续打卡 3 天', hit: bestStreak >= 3 },
+    { id: 's7', label: '七日成习 · 连续打卡 7 天', hit: bestStreak >= 7 },
+    { id: 'acc80', label: '运笔有度 · 正确率达 80%', hit: stats.totalAttempts >= 10 && stats.overallAccuracy >= 80 },
+  ];
+  let seen: string[] = [];
+  try {
+    seen = JSON.parse(localStorage.getItem('tiyan.achievements.seen') ?? '[]') as string[];
+  } catch {
+    seen = [];
+  }
+  const newlyEarned = MILESTONES.filter((m) => m.hit && !seen.includes(m.id));
+
   // Arrange heatmap into week columns (7 rows per column)
   const columns: StatsOverviewDto['heatmap'][] = [];
   for (let i = 0; i < stats.heatmap.length; i += 7) {
@@ -61,6 +96,30 @@ export function StatsPage() {
         </p>
         <h1 className="tiyan-heading text-3xl font-bold">研习统计与热力图</h1>
       </div>
+
+      {!milestoneDismissed && newlyEarned.length > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--warn)] bg-[var(--warn-soft)] px-4 py-2.5 text-xs">
+          <span className="text-[var(--text-soft)]">
+            <span className="font-semibold">新的研习印记：</span>
+            {newlyEarned.map((m) => m.label).join(' · ')}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const all = [...new Set([...seen, ...newlyEarned.map((m) => m.id)])];
+              try {
+                localStorage.setItem('tiyan.achievements.seen', JSON.stringify(all));
+              } catch {
+                // ignore storage errors
+              }
+              setMilestoneDismissed(true);
+            }}
+            className="shrink-0 font-semibold text-[var(--warn)] hover:underline"
+          >
+            知道了
+          </button>
+        </div>
+      )}
 
       {/* Hero Metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -96,10 +155,10 @@ export function StatsPage() {
           <div className="flex items-center gap-1.5 text-xs text-[var(--text-faint)]">
             <Calendar className="h-3.5 w-3.5 text-[var(--accent)]" /> 活跃天数
           </div>
-          <div className="tiyan-heading text-3xl font-bold">
-            {stats.heatmap.filter((d) => d.attempts > 0).length}
+          <div className="tiyan-heading text-3xl font-bold">{activeDays}</div>
+          <div className="text-xs text-[var(--text-soft)]">
+            近 {weeks} 周内 · 连续 {currentStreak} 天（最长 {bestStreak} 天）
           </div>
-          <div className="text-xs text-[var(--text-soft)]">近 {weeks} 周内</div>
         </div>
       </div>
 
@@ -124,6 +183,23 @@ export function StatsPage() {
             ))}
           </div>
         </div>
+
+        {activeDays <= 1 && stats.bankStats[0]?.bankId && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-sunken)] px-4 py-3">
+            <p className="text-xs text-[var(--text-soft)]">
+              {activeDays === 0
+                ? '墨迹尚未落下：今天刷 1 题，就能点亮第一格。'
+                : '已点亮第一格，再刷一天就能连成一条墨线。'}
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate(`/study/${stats.bankStats[0].bankId}/SEQUENTIAL`)}
+              className="tiyan-btn tiyan-btn-primary px-4 py-1.5 text-xs"
+            >
+              <Play className="h-3.5 w-3.5" /> 去刷一题
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto pb-2">
           <div className="inline-flex gap-1">

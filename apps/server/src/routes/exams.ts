@@ -25,6 +25,17 @@ const selfGradeSchema = z.object({
   correct: z.boolean(),
 });
 
+const draftSchema = z.object({
+  durationMs: z.number().min(0),
+  currentIndex: z.number().int().min(0).optional(),
+  answers: z.record(
+    z.object({
+      userAnswer: z.string(),
+      durationMs: z.number().optional(),
+    }),
+  ),
+});
+
 export function createExamRoutes(deps: { examRepo: ExamRepo }) {
   const app = new Hono<{ Variables: AppVariables }>();
 
@@ -49,6 +60,17 @@ export function createExamRoutes(deps: { examRepo: ExamRepo }) {
     return c.json(exam);
   });
 
+  app.put('/:id/draft', async (c) => {
+    const body = draftSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: body.error.message }, 400);
+    try {
+      return c.json(deps.examRepo.saveDraft(c.get('ownerId'), c.req.param('id'), body.data));
+    } catch (err) {
+      const msg = (err as Error).message;
+      return c.json({ error: msg }, msg.includes('已交卷') ? 409 : 404);
+    }
+  });
+
   app.post('/:id/submit', async (c) => {
     const body = submitExamSchema.safeParse(await c.req.json());
     if (!body.success) return c.json({ error: body.error.message }, 400);
@@ -56,7 +78,8 @@ export function createExamRoutes(deps: { examRepo: ExamRepo }) {
       const report = deps.examRepo.submitExam(c.get('ownerId'), c.req.param('id'), body.data);
       return c.json(report);
     } catch (err) {
-      return c.json({ error: (err as Error).message }, 404);
+      const msg = (err as Error).message;
+      return c.json({ error: msg }, msg.includes('已交卷') ? 409 : 404);
     }
   });
 

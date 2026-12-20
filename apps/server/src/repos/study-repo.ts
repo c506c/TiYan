@@ -52,7 +52,7 @@ export class StudyRepo {
     mode: StudyMode;
     currentIndex: number;
     questions: QuestionDto[];
-    roundAnswers: Record<number, { userAnswer: string; correct: boolean | null }>;
+    roundAnswers: Record<number, { userAnswer: string; correct: boolean | null; assisted: boolean }>;
   } {
     const bank = this.bankRepo.getBank(ownerId, input.bankId);
     if (!bank) {
@@ -126,7 +126,7 @@ export class StudyRepo {
     // Restore latest answer per question for this roundId
     const attemptRows = this.db
       .prepare(
-        `SELECT question_id, user_answer, correct, correct_known, answered_at, id
+        `SELECT question_id, user_answer, correct, correct_known, assisted, answered_at, id
          FROM attempt_records
          WHERE owner_id = ? AND run_id = ?
          ORDER BY answered_at ASC, id ASC`,
@@ -136,13 +136,18 @@ export class StudyRepo {
       user_answer: string;
       correct: number;
       correct_known: number;
+      assisted: number;
     }[];
 
-    const roundAnswers: Record<number, { userAnswer: string; correct: boolean | null }> = {};
+    const roundAnswers: Record<
+      number,
+      { userAnswer: string; correct: boolean | null; assisted: boolean }
+    > = {};
     for (const row of attemptRows) {
       roundAnswers[row.question_id] = {
         userAnswer: row.user_answer,
         correct: row.correct_known ? Boolean(row.correct) : null,
+        assisted: Boolean(row.assisted),
       };
     }
 
@@ -213,11 +218,14 @@ export class StudyRepo {
       durationMs?: number;
       isRebrush?: boolean;
       deferMastered?: boolean;
+      /** 背题模式 / 提前查看答案后作答：只记录练习轨迹，不计入正确率、错题本与掌握度 */
+      assisted?: boolean;
     },
   ): {
     correct: boolean;
     correctKnown: boolean;
     selfRated: boolean;
+    assisted: boolean;
     attemptId: number;
   } {
     const question = this.questionRepo.getById(ownerId, input.questionId);
@@ -227,6 +235,7 @@ export class StudyRepo {
     let correct = false;
     let correctKnown = false;
     const selfRated = Boolean(input.selfRated);
+    const assisted = Boolean(input.assisted);
 
     if (selfRated && typeof input.selfCorrect === 'boolean') {
       correct = input.selfCorrect;
@@ -242,8 +251,8 @@ export class StudyRepo {
       const res = this.db
         .prepare(
           `INSERT INTO attempt_records
-           (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (owner_id, bank_id, question_id, mode, user_answer, correct, correct_known, self_rated, run_id, duration_ms, answered_at, assisted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           ownerId,
@@ -257,9 +266,10 @@ export class StudyRepo {
           input.runId ?? null,
           Math.max(0, input.durationMs ?? 0),
           now,
+          assisted ? 1 : 0,
         );
 
-      if (correctKnown) {
+      if (correctKnown && !assisted) {
         this.applyWrongbookEffect(ownerId, question.bankId, question.id, {
           correct,
           now,
@@ -271,7 +281,7 @@ export class StudyRepo {
       return Number(res.lastInsertRowid);
     });
 
-    return { correct, correctKnown, selfRated, attemptId };
+    return { correct, correctKnown, selfRated, assisted, attemptId };
   }
 
   applyWrongbookEffect(

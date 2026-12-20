@@ -32,6 +32,7 @@ interface QuestionRow {
   deep_solved: number;
   minimal_solved: number;
   analysis: string | null;
+  analysis_prev: string | null;
   ai_generated: number;
   confidence: number | null;
   agreement: string | null;
@@ -78,6 +79,7 @@ export function rowToQuestionDto(r: QuestionRow): QuestionDto {
     deepSolved: Boolean(r.deep_solved),
     minimalSolved: Boolean(r.minimal_solved),
     analysis: r.analysis,
+    previousAnalysis: r.analysis_prev ?? null,
     aiGenerated: Boolean(r.ai_generated),
     confidence: r.confidence,
     agreement: r.agreement,
@@ -178,9 +180,9 @@ export class QuestionRepo {
         owner_id, bank_id, order_in_bank, chapter, type, subtype, case_group_id,
         stem, shared_stem, shared_options_json, options_json, source_page,
         answer, original_answer, ai_answer, answer_verified, deep_solved, minimal_solved,
-        analysis, ai_generated, confidence, agreement, dissent_json, ask_chat_json,
+        analysis, analysis_prev, ai_generated, confidence, agreement, dissent_json, ask_chat_json,
         notes_json, images_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     const insertedIds: number[] = [];
@@ -206,6 +208,7 @@ export class QuestionRepo {
           q.deepSolved ? 1 : 0,
           q.minimalSolved ? 1 : 0,
           q.analysis ?? null,
+          q.previousAnalysis ?? null,
           q.aiGenerated ? 1 : 0,
           q.confidence ?? null,
           q.agreement ?? null,
@@ -243,7 +246,7 @@ export class QuestionRepo {
            SET chapter = ?, type = ?, subtype = ?, case_group_id = ?,
                stem = ?, shared_stem = ?, shared_options_json = ?, options_json = ?,
                source_page = ?, answer = ?, original_answer = ?, ai_answer = ?,
-               answer_verified = ?, deep_solved = ?, minimal_solved = ?, analysis = ?,
+               answer_verified = ?, deep_solved = ?, minimal_solved = ?, analysis = ?, analysis_prev = ?,
                ai_generated = ?, confidence = ?, agreement = ?, dissent_json = ?,
                notes_json = ?, images_json = ?
            WHERE owner_id = ? AND id = ?`,
@@ -265,6 +268,7 @@ export class QuestionRepo {
           patch.deepSolved !== undefined ? (patch.deepSolved ? 1 : 0) : current.deepSolved ? 1 : 0,
           patch.minimalSolved !== undefined ? (patch.minimalSolved ? 1 : 0) : current.minimalSolved ? 1 : 0,
           patch.analysis !== undefined ? patch.analysis : current.analysis,
+          patch.previousAnalysis !== undefined ? patch.previousAnalysis : current.previousAnalysis ?? null,
           patch.aiGenerated !== undefined ? (patch.aiGenerated ? 1 : 0) : current.aiGenerated ? 1 : 0,
           patch.confidence !== undefined ? patch.confidence : current.confidence,
           patch.agreement !== undefined ? patch.agreement : current.agreement,
@@ -344,9 +348,10 @@ export class QuestionRepo {
     ownerId: string,
     query: string,
     limit = 60,
-  ): (QuestionDto & { bankName: string })[] {
+  ): (QuestionDto & { bankName: string; matchFields: string[]; matchSnippet: string | null })[] {
     const q = query.trim();
     if (!q) return [];
+    const lowerQ = q.toLocaleLowerCase();
     const like = `%${q}%`;
     const rows = this.db
       .prepare(
@@ -372,10 +377,36 @@ export class QuestionRepo {
       bank_name: string;
     })[];
 
-    return rows.map((r) => ({
-      ...rowToQuestionDto(r),
-      bankName: r.bank_name,
-    }));
+    return rows.map((r) => {
+      const fields: Array<{ key: string; label: string; value: string | null }> = [
+        { key: 'stem', label: '题干', value: r.stem },
+        { key: 'options', label: '选项', value: r.options_json },
+        { key: 'analysis', label: '解析', value: r.analysis },
+        { key: 'sharedStem', label: '共用材料', value: r.shared_stem },
+        { key: 'chapter', label: '章节', value: r.chapter },
+      ];
+      const hitFields = fields.filter(
+        (f) => typeof f.value === 'string' && f.value.toLocaleLowerCase().includes(lowerQ),
+      );
+      const matchFields = hitFields.map((f) => f.label);
+      // 命中非题干字段时，给一段包含关键词的摘要，说明"为什么命中"
+      const nonStemHit = hitFields.find((f) => f.key !== 'stem');
+      let matchSnippet: string | null = null;
+      if (nonStemHit?.value) {
+        const raw = nonStemHit.key === 'options'
+          ? nonStemHit.value.replace(/\\"/g, '"').replace(/[\[\]{}]/g, ' ')
+          : nonStemHit.value;
+        const idx = raw.toLocaleLowerCase().indexOf(lowerQ);
+        const start = Math.max(0, idx - 24);
+        matchSnippet = (start > 0 ? '…' : '') + raw.slice(start, idx + q.length + 24).trim() + '…';
+      }
+      return {
+        ...rowToQuestionDto(r),
+        bankName: r.bank_name,
+        matchFields,
+        matchSnippet,
+      };
+    });
   }
 
   gcUnreferencedImages(imagesDir: string): number {

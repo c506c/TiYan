@@ -16,6 +16,10 @@ const createProviderSchema = z.object({
   supportsVision: z.boolean().optional(),
   temperature: z.number().min(0).max(2).nullable().optional(),
   requestParamsJson: z.string().nullable().optional(),
+  // 自定义单价（每百万 token，CNY），留空表示不估算成本
+  priceHitPerM: z.number().min(0).nullable().optional(),
+  priceMissPerM: z.number().min(0).nullable().optional(),
+  priceOutPerM: z.number().min(0).nullable().optional(),
 });
 
 const updateProviderSchema = createProviderSchema.partial().extend({

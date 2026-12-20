@@ -9,6 +9,8 @@ import {
   FilePlus2,
   Filter,
   Flame,
+  History,
+  ShieldAlert,
   Shuffle,
   Sparkles,
   Zap,
@@ -49,9 +51,14 @@ export function BankDetailPage() {
   const [exportModal, setExportModal] = useState(false);
   const [includeAi, setIncludeAi] = useState(true);
   const [examCount, setExamCount] = useState('');
+  const [exams, setExams] = useState<Awaited<ReturnType<typeof api.listExams>>>([]);
 
   useEffect(() => {
     api.getBankDetail(bankId).then(setDetail).catch(() => setDetail(null));
+    api
+      .listExams()
+      .then((list) => setExams(list.filter((e) => e.bankId === bankId)))
+      .catch(() => {});
   }, [bankId]);
 
   if (!detail) {
@@ -71,6 +78,11 @@ export function BankDetailPage() {
   const launchMode = async (mode: StudyMode) => {
     if (mode === 'EXAM') {
       const countNum = examCount.trim() ? Number(examCount.trim()) : undefined;
+      if (!countNum && bank.questionCount > 100 && !window.confirm(
+        `当前题库共 ${bank.questionCount} 题，未设置抽题数将生成全量试卷。建议先选择抽题数（如 50 题）。仍要继续吗？`,
+      )) {
+        return;
+      }
       const created = await api.createExam({
         bankId,
         filter,
@@ -116,10 +128,24 @@ export function BankDetailPage() {
               <span>错题 <strong>{detail.wrongCount}</strong></span>
               <span>收藏 <strong>{detail.favoriteCount}</strong></span>
               <span>已斩 <strong>{detail.killedCount}</strong></span>
+              {detail.conflictCount > 0 && (
+                <span className="text-[var(--warn)] font-semibold">
+                  待复核冲突 <strong>{detail.conflictCount}</strong>
+                </span>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap gap-2">
+            {detail.conflictCount > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate(`/banks/${bankId}/review`)}
+                className="tiyan-btn px-3.5 py-2 text-xs border border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)] font-semibold"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" /> 复核冲突（{detail.conflictCount}）
+              </button>
+            )}
             {!bank.isGroup && (
               <>
                 <button
@@ -202,19 +228,42 @@ export function BankDetailPage() {
               value={filter}
               onChange={setFilter}
             />
-            <div className="flex items-center gap-2 text-xs text-[var(--text-soft)] pt-1">
-              <span>模拟测试抽题数（留空 = 筛选范围内全量）：</span>
-              <input
-                type="number"
-                min={1}
-                value={examCount}
-                onChange={(e) => setExamCount(e.target.value)}
-                placeholder="全量"
-                className="tiyan-input w-24 py-1 text-xs"
-              />
-            </div>
           </div>
         )}
+      </div>
+
+      {/* 模拟测试抽题配置（常驻，避免默认全量 500+ 题） */}
+      <div className="tiyan-card p-4 flex flex-wrap items-center gap-3 text-sm">
+        <ClipboardCheck className="h-4 w-4 text-[var(--accent)] shrink-0" />
+        <span className="text-[var(--text-soft)]">模拟测试抽题数：</span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {[10, 20, 30, 50, 100].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setExamCount(String(n))}
+              className={`px-2.5 py-1 rounded-full text-xs border transition cursor-pointer ${
+                examCount === String(n)
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-deep)] font-semibold'
+                  : 'border-[var(--line-strong)] text-[var(--text-soft)] hover:border-[var(--accent)]'
+              }`}
+            >
+              {n} 题
+            </button>
+          ))}
+        </div>
+        <input
+          type="number"
+          min={1}
+          value={examCount}
+          onChange={(e) => setExamCount(e.target.value)}
+          placeholder="自定义"
+          className="tiyan-input w-20 py-1 text-xs"
+          aria-label="自定义抽题数"
+        />
+        <span className="text-xs text-[var(--text-faint)]">
+          {examCount.trim() ? `将抽 ${examCount.trim()} 题` : '留空 = 筛选范围内全量（可能数百题）'}
+        </span>
       </div>
 
       {/* 5 Study & Exam Mode Launchers */}
@@ -236,6 +285,68 @@ export function BankDetailPage() {
           </button>
         ))}
       </div>
+
+      {/* Mock Exam History & Resumable Drafts */}
+      {exams.length > 0 && (
+        <section className="tiyan-card p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="tiyan-heading text-lg font-bold inline-flex items-center gap-2">
+              <History className="h-4 w-4 text-[var(--accent)]" /> 模拟考试记录
+            </h2>
+            <span className="text-xs text-[var(--text-faint)]">
+              共 {exams.length} 次{exams.length > 8 ? ' · 显示最近 8 次' : ''}
+            </span>
+          </div>
+          <div className="divide-y divide-[var(--line)]">
+            {exams.slice(0, 8).map((ex) => {
+              const inProgress = ex.status === 'IN_PROGRESS';
+              return (
+                <div
+                  key={ex.id}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm"
+                >
+                  <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                        inProgress
+                          ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                          : 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                      }`}
+                    >
+                      {inProgress ? '进行中 · 草稿已保存' : '已交卷'}
+                    </span>
+                    {!inProgress && (
+                      <span className="font-bold text-[var(--ok)]">{ex.score} 分</span>
+                    )}
+                    <span className="text-xs text-[var(--text-faint)]">
+                      {new Date(ex.createdAt).toLocaleString('zh-CN', {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })}
+                      {' · '}共 {ex.totalCount} 题 · 已答 {ex.answeredCount} 题 · 用时{' '}
+                      {Math.max(1, Math.round(ex.durationMs / 60000))} 分钟
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(inProgress ? `/exam/${ex.id}` : `/exam-report/${ex.id}`)
+                    }
+                    className={`tiyan-btn px-3.5 py-1.5 text-xs shrink-0 ${
+                      inProgress ? 'tiyan-btn-primary' : 'tiyan-btn-ghost'
+                    }`}
+                  >
+                    {inProgress ? '继续作答' : '查看报告'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Chapter Directory */}
       {detail.chapters.length > 0 && (

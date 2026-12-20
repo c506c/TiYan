@@ -85,6 +85,7 @@ export interface BankDetailDto {
   killedCount: number;
   wrongCount: number;
   favoriteCount: number;
+  conflictCount: number;
 }
 
 export interface SettingsDto {
@@ -97,6 +98,8 @@ export interface SettingsDto {
   reducedMotion: boolean;
   customPrompts: Record<string, string>;
   defaultPrompts: Record<string, string>;
+  onboardingDismissed: boolean;
+  shortcutHintSeen: boolean;
 }
 
 export interface MaskedProviderDto {
@@ -112,6 +115,9 @@ export interface MaskedProviderDto {
   temperature: number | null;
   requestParamsJson: string | null;
   createdAt: number;
+  priceHitPerM: number | null;
+  priceMissPerM: number | null;
+  priceOutPerM: number | null;
 }
 
 export interface StudySessionDto {
@@ -119,7 +125,7 @@ export interface StudySessionDto {
   mode: StudyMode;
   currentIndex: number;
   questions: QuestionDto[];
-  roundAnswers: Record<number, { userAnswer: string; correct: boolean | null }>;
+  roundAnswers: Record<number, { userAnswer: string; correct: boolean | null; assisted?: boolean }>;
 }
 
 export interface ExamReportDto {
@@ -130,6 +136,8 @@ export interface ExamReportDto {
   totalCount: number;
   gradedCount: number;
   correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
   score: number;
   accuracy: number;
   durationMs: number;
@@ -144,6 +152,7 @@ export interface ExamReportDto {
     correct: boolean;
     correctKnown: boolean;
     selfRated: boolean;
+    unanswered: boolean;
     needsSelfGrade: boolean;
   }>;
 }
@@ -223,12 +232,35 @@ export interface GenerateJobDto {
   done: number;
   ok: number;
   fail: number;
+  conflictCount: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
   outputTokens: number;
   message: string | null;
   errorMessage: string | null;
   updatedAt: number;
+  failedIds: number[];
+}
+
+export interface GeneratePreviewDto {
+  ready: boolean;
+  reason?: string;
+  scope: GenerateScope;
+  chapters: string[];
+  targetCount: number;
+  skipCount: number;
+  totalInScope: number;
+  totalInBank: number;
+  byScope: { MISSING: number; MINIMAL: number; BROKEN: number; ALL: number };
+  providerName: string | null;
+  model: string | null;
+  secondaryCount: number;
+  threeMinistriesActive: boolean;
+  effectiveReasoningEffort: ReasoningEffort;
+  tokensIn: number;
+  tokensOut: number;
+  estimatedCny: number | null;
+  priceBasis: 'custom' | 'deepseek_estimate' | 'none';
 }
 
 export const api = {
@@ -298,7 +330,7 @@ export const api = {
     return request<{ filename: string; url: string }>('/api/images', { method: 'POST', body: form });
   },
   search: (q: string, limit = 60) =>
-    request<(QuestionDto & { bankName: string })[]>(
+    request<(QuestionDto & { bankName: string; matchFields: string[]; matchSnippet: string | null })[]>(
       `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`,
     ),
 
@@ -345,10 +377,15 @@ export const api = {
     durationMs?: number;
     isRebrush?: boolean;
     deferMastered?: boolean;
+    assisted?: boolean;
   }) =>
-    request<{ correct: boolean; correctKnown: boolean; selfRated: boolean; attemptId: number }>(
-      '/api/study/answer',
-      {
+    request<{
+      correct: boolean;
+      correctKnown: boolean;
+      selfRated: boolean;
+      assisted?: boolean;
+      attemptId: number;
+    }>('/api/study/answer', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -360,6 +397,8 @@ export const api = {
     request<{ killed: boolean }>(`/api/study/questions/${questionId}/kill`, { method: 'POST' }),
 
   // Wrongbook
+  getBankConflicts: (bankId: number) =>
+    request<{ questions: QuestionDto[] }>(`/api/banks/${bankId}/conflicts`),
   getWrongbook: (tab: 'unmastered' | 'mastered' | 'flagged' | 'favorites' | 'killed') =>
     request<{
       counts: Record<'unmastered' | 'mastered' | 'flagged' | 'favorites' | 'killed', number>;
@@ -383,9 +422,47 @@ export const api = {
       },
     ),
   getExam: (runId: string) =>
-    request<{ id: string; bankId: number; bankName: string; status: string; questions: QuestionDto[] }>(
-      `/api/exams/${runId}`,
-    ),
+    request<{
+      id: string;
+      bankId: number;
+      bankName: string;
+      status: string;
+      durationMs: number;
+      currentIndex: number;
+      questions: QuestionDto[];
+      answers: Record<string, { userAnswer?: string; durationMs?: number }>;
+    }>(`/api/exams/${runId}`),
+  saveExamDraft: (
+    runId: string,
+    body: {
+      durationMs: number;
+      currentIndex?: number;
+      answers: Record<string, { userAnswer: string; durationMs?: number }>;
+    },
+  ) =>
+    request<{ ok: boolean; updatedAt: number }>(`/api/exams/${runId}/draft`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  listExams: () =>
+    request<
+      Array<{
+        id: string;
+        bankId: number;
+        bankName: string;
+        status: string;
+        totalCount: number;
+        gradedCount: number;
+        correctCount: number;
+        answeredCount: number;
+        currentIndex: number;
+        score: number;
+        durationMs: number;
+        createdAt: number;
+        submittedAt: number | null;
+      }>
+    >('/api/exams'),
   submitExam: (
     runId: string,
     body: { durationMs: number; answers: Record<string, { userAnswer: string; durationMs?: number }> },
@@ -541,7 +618,10 @@ export const api = {
       totalCacheMiss: number;
       totalOutput: number;
       cacheHitRate: number;
-      estimatedCny: number;
+      estimatedCny: number | null;
+      costBasis: 'custom' | 'deepseek_estimate' | 'mixed' | 'none';
+      pricedCalls: number;
+      unpricedModels: string[];
       byDay: Array<{
         day: string;
         cacheHit: number;
@@ -554,6 +634,20 @@ export const api = {
 
   // Batch Generate
   getGenerateJob: (bankId: number) => request<GenerateJobDto | null>(`/api/generate/${bankId}`),
+  previewGenerateJob: (
+    bankId: number,
+    body: {
+      scope: GenerateScope;
+      chapters: string[];
+      reasoningEffort: ReasoningEffort;
+      useThreeMinistries: boolean;
+    },
+  ) =>
+    request<GeneratePreviewDto>(`/api/generate/${bankId}/preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   startGenerateJob: (
     bankId: number,
     body: {
@@ -562,6 +656,7 @@ export const api = {
       concurrency: number;
       reasoningEffort: ReasoningEffort;
       useThreeMinistries: boolean;
+      questionIds?: number[];
     },
   ) =>
     request<{ ok: boolean; job: GenerateJobDto }>(`/api/generate/${bankId}/start`, {

@@ -42,12 +42,46 @@ export function normalizeJudgeOptions(
   };
 }
 
+export function resolveAnswerOptionKey(
+  raw: string | null | undefined,
+  options: QuestionOption[],
+): string | null {
+  if (!raw || options.length === 0) return null;
+  const norm = normalizeText(raw);
+  if (!norm) return null;
+  const exact = options.find((o) => normalizeText(o.text) === norm);
+  if (exact) return exact.key.trim().toUpperCase();
+
+  // 去掉 AI 常见的括号注释（如 "社会主义时期（选项无正确项）"）后再做唯一包含匹配。
+  const base = normalizeText(raw.replace(/[（(【\[].*?[）)】\]]/g, ''));
+  if (base.length >= 2) {
+    const matches = options.filter((o) => {
+      const t = normalizeText(o.text);
+      if (!t || t.length < 2) return false;
+      return t === base || t.includes(base) || base.includes(t);
+    });
+    if (matches.length === 1) return matches[0].key.trim().toUpperCase();
+  }
+  return null;
+}
+
 export function resolveToLetters(raw: string, options: QuestionOption[]): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
   const validKeys = new Set(options.map((o) => o.key.trim().toUpperCase()));
   const stripped = trimmed.toUpperCase().replace(/[^A-Z]/g, '');
+  // 提取开头的选项字母 token：允许用户作答后附带解释（如 "D。因为教材主线"、"B. 1949年"）。
+  // 仅当字母序列本身都是合法选项 key（或未配置选项）时采信，避免把 "1949年" 之类误判为字母。
+  const prefixMatch = trimmed.match(
+    /^([A-Za-z](?:[\s,，、/;；+&]*[A-Za-z])*)(?=[\s,，、.。;；:：\-—（(]|$)/,
+  );
+  if (prefixMatch?.[1]) {
+    const letters = [...new Set(prefixMatch[1].toUpperCase().replace(/[^A-Z]/g, ''))].sort().join('');
+    if (letters && (validKeys.size === 0 || [...letters].every((ch) => validKeys.has(ch)))) {
+      return letters;
+    }
+  }
   // If raw contains only option letters and separators, resolve directly as letters
   if (
     stripped.length > 0 &&
@@ -59,9 +93,8 @@ export function resolveToLetters(raw: string, options: QuestionOption[]): string
 
   // Try splitting by separators and matching option texts
   if (options.length > 0) {
-    const normFull = normalizeText(trimmed);
-    const exactOpt = options.find((o) => normalizeText(o.text) === normFull);
-    if (exactOpt) return exactOpt.key.trim().toUpperCase();
+    const fuzzyKey = resolveAnswerOptionKey(trimmed, options);
+    if (fuzzyKey) return fuzzyKey;
 
     const parts = trimmed
       .split(/[,，、;；|\n]+/)

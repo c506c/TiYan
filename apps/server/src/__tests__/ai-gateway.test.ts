@@ -7,7 +7,7 @@ import { createApp } from '../app.js';
 import { ensureDataDirs, loadConfig } from '../config.js';
 import { openDatabase } from '../db/database.js';
 import { runMigrations } from '../db/migrations.js';
-import { extractJsonFromText, normalizeBaseUrl, normalizeEndpoint, normalizeModelsUrl } from '../services/llm-client.js';
+import { extractJsonFromText, isRetryableError, LlmClient, normalizeBaseUrl, normalizeEndpoint, normalizeModelsUrl } from '../services/llm-client.js';
 import { aggregateVerdicts, parseDeepSolveMarkdown } from '../services/three-ministries.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -52,7 +52,73 @@ afterEach(async () => {
   }
 });
 
+function responsesProvider(baseUrl: string) {
+  return {
+    id: 1,
+    ownerId: 'local',
+    name: 'test',
+    baseUrl,
+    apiKey: 'test-key',
+    model: 'test-model',
+    wireApi: 'responses' as const,
+    enabled: true,
+    isPrimary: true,
+    supportsVision: false,
+    temperature: null,
+    requestParamsJson: null,
+    createdAt: Date.now(),
+  };
+}
+
+function sendResponsesResult(res: http.ServerResponse) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.end(
+    'event: response.completed\ndata: ' +
+      JSON.stringify({
+        type: 'response.completed',
+        response: { status: 'completed', output_text: '{"ok":true}', usage: { input_tokens: 10, output_tokens: 4 } },
+      }) +
+      '\n\n',
+  );
+}
+
 describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE streaming', () => {
+  it('sends the Responses output cap and falls back when the endpoint rejects it', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const baseUrl = await startMockOpenAi(({ body }, res) => {
+      seen.push(body);
+      if (body.max_output_tokens !== undefined) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unknown parameter: max_output_tokens' } }));
+        return;
+      }
+      sendResponsesResult(res);
+    });
+    const client = new LlmClient();
+    await client.chat(responsesProvider(baseUrl), {
+      messages: [{ role: 'user', content: 'Reply with JSON' }],
+      maxTokens: 700,
+      reasoningEffort: 'off',
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[0].max_output_tokens).toBe(700);
+    expect(seen[1].max_output_tokens).toBeUndefined();
+  });
+
+  it('aborts a model request when its configured timeout expires', async () => {
+    let requestedResolve!: () => void;
+    const requested = new Promise<void>((resolve) => { requestedResolve = resolve; });
+    const baseUrl = await startMockOpenAi(() => requestedResolve());
+    const client = new LlmClient();
+    const request = client.chat(responsesProvider(baseUrl), {
+      messages: [{ role: 'user', content: 'Reply with JSON' }],
+      maxTokens: 100,
+      timeoutMs: 50,
+    });
+    await requested;
+    await expect(request).rejects.toThrow();
+  });
+
   it('normalizes Base URLs, strips null request params, masks keys, and parses heterogeneous cached tokens + fenced JSON', async () => {
     expect(normalizeBaseUrl('https://api.deepseek.com')).toBe('https://api.deepseek.com/v1/chat/completions');
     expect(normalizeBaseUrl('https://proxy.example.com/v1/')).toBe('https://proxy.example.com/v1/chat/completions');
@@ -300,6 +366,33 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
     expect(agg.answer).toBe('A');
   });
 
+  it('treats timeouts as retryable but user aborts as non-retryable', () => {
+    const timeout = Object.assign(new Error('模型请求超过 120 秒，已自动超时'), { name: 'TimeoutError' });
+    const abort = Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+    expect(isRetryableError(timeout)).toBe(true);
+    expect(isRetryableError(abort)).toBe(false);
+    expect(isRetryableError(new Error('HTTP 500: server error'))).toBe(true);
+    expect(isRetryableError(new Error('HTTP 401: unauthorized'))).toBe(false);
+  });
+
+  it('normalizes unresolvable choice/judge answers to empty so dirty AI answers never land', () => {
+    const base = {
+      id: 1, bankId: 1, orderInBank: 1, chapter: null, type: 'SINGLE' as const, subtype: null,
+      caseGroupId: null, stem: 's', sharedStem: null, sharedOptions: [],
+      options: [{ key: 'A', text: '甲' }, { key: 'B', text: '乙' }],
+      sourcePage: null, answer: 'A', originalAnswer: null, aiAnswer: null,
+      answerVerified: false, deepSolved: false, minimalSolved: false, analysis: null,
+      aiGenerated: false, confidence: null, agreement: null, dissent: [], askChat: [],
+      notes: [], images: [], createdAt: 0,
+    };
+    const dirty = aggregateVerdicts(base, { answer: '无正确选项（选项设置有误）', analysis: 'x', confidence: 90 }, []);
+    expect(dirty.answer).toBe('');
+    const judge = aggregateVerdicts({ ...base, type: 'JUDGE' }, { answer: '无法判断', analysis: 'x', confidence: 90 }, []);
+    expect(judge.answer).toBe('');
+    const good = aggregateVerdicts(base, { answer: 'B. 乙', analysis: 'x', confidence: 90 }, []);
+    expect(good.answer).toBe('B');
+  });
+
   it('supports Codex wire_api="responses" with forced SSE streaming, reasoning deltas, cached usage, and 400 format fallback', async () => {
     expect(normalizeEndpoint('https://api.openai.com', 'responses')).toBe(
       'https://api.openai.com/v1/responses',
@@ -412,6 +505,7 @@ describe('OpenAI-compatible AI gateway, three-ministries verification, and SSE s
         apiKey: 'sk-codex-secret-9999',
         model: 'gpt-5.3-codex',
         wireApi: 'responses',
+        requestParamsJson: JSON.stringify({ max_output_tokens: null }),
         isPrimary: true,
       }),
     });

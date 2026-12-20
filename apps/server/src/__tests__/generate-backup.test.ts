@@ -35,6 +35,25 @@ async function startMockBatchLlm(
   return `http://127.0.0.1:${addr.port}`;
 }
 
+async function startHangingBatchLlm(): Promise<{ baseUrl: string; requestStarted: Promise<void> }> {
+  let startedResolve!: () => void;
+  const requestStarted = new Promise<void>((resolve) => { startedResolve = resolve; });
+  const server = http.createServer((req) => {
+    req.on('data', () => {});
+    req.on('end', () => startedResolve());
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  return { baseUrl: 'http://127.0.0.1:' + addr.port, requestStarted };
+}
+
 function setupApp() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiyan-t7-'));
   const config = loadConfig({ dataDir: dir });
@@ -105,6 +124,20 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
       })
     ).json();
 
+    const qConflict = await (
+      await app.request('/api/banks/' + bank.id + '/questions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          stem: '原答案与模型意见冲突',
+          type: 'SINGLE',
+          options: [{ key: 'A', text: '甲' }, { key: 'B', text: '乙' }],
+          answer: 'B',
+          analysis: null,
+        }),
+      })
+    ).json();
+
     // 1) MINIMAL scope: only targets qMissing, forces reasoning_effort off AND disables 3-ministries (1 provider call only)
     const rMin = await app.request(`/api/generate/${bank.id}/start`, {
       method: 'POST',
@@ -143,12 +176,19 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
     const afterBroken2 = await (await app.request(`/api/questions/${qMissing.id}`)).json();
     expect(afterBroken1.analysis).toContain('解析');
     expect(afterBroken2.minimalSolved).toBe(false);
+    const afterConflict = await (await app.request('/api/questions/' + qConflict.id)).json();
+    expect(afterConflict.answer).toBe('B');
+    expect(afterConflict.aiAnswer).toBe('A');
+    expect(afterConflict.answerVerified).toBe(false);
+    const brokenJob = await (await app.request('/api/generate/' + bank.id)).json();
+    expect(brokenJob.conflictCount).toBe(1);
 
     // 4) ALL-scope checkpoint resume: a PAUSED ALL job with qMissing already completed must skip qMissing on resume
     db.prepare(
       `INSERT INTO generate_jobs (owner_id, bank_id, stage, scope, concurrency, reasoning_effort, use_three_ministries, total, done, ok, fail, completed_ids_json, updated_at)
        VALUES ('local', ?, 'PAUSED', 'ALL', 1, 'off', 0, 2, 1, 1, 0, ?, ?)
-       ON CONFLICT(owner_id, bank_id) DO UPDATE SET stage='PAUSED', scope='ALL', total=2, done=1, ok=1, fail=0, completed_ids_json=excluded.completed_ids_json`,
+       ON CONFLICT(owner_id, bank_id) DO UPDATE SET stage='PAUSED', scope='ALL', total=2, done=1, ok=1, fail=0, conflict_count=excluded.conflict_count, completed_ids_json=excluded.completed_ids_json`,
+
     ).run(bank.id, JSON.stringify([qMissing.id]), Date.now());
     const callsBeforeResume = seenRequests.length;
     await app.request(`/api/generate/${bank.id}/start`, {
@@ -162,8 +202,49 @@ describe('Batch AI generation scopes, settings, and transactional full-site back
     expect(resumedPromptText).toContain('有答案缺解析');
     expect(resumedPromptText).not.toContain('缺答案题');
     const jobAfterResume = await (await app.request(`/api/generate/${bank.id}`)).json();
-    expect(jobAfterResume.done).toBe(2);
-    expect(jobAfterResume.ok).toBe(2);
+    expect(jobAfterResume.done).toBe(3);
+    expect(jobAfterResume.ok).toBe(3);
+    expect(jobAfterResume.conflictCount).toBe(1);
+  });
+
+  it('pauses an in-flight model request without counting the cancelled batch as failed', async () => {
+    const { baseUrl, requestStarted } = await startHangingBatchLlm();
+    const { app } = setupApp();
+    await app.request('/api/providers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '挂起测试', baseUrl, apiKey: 'sk-test', model: 'test-model', isPrimary: true }),
+    });
+    const bank = await (
+      await app.request('/api/banks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: '暂停测试库' }),
+      })
+    ).json();
+    await app.request('/api/banks/' + bank.id + '/questions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ stem: '等待中的题目', type: 'SINGLE', options: [{ key: 'A', text: '1' }] }),
+    });
+
+    await app.request('/api/generate/' + bank.id + '/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'MISSING', concurrency: 1 }),
+    });
+    await requestStarted;
+    await app.request('/api/generate/' + bank.id + '/pause', { method: 'POST' });
+
+    let job: any = null;
+    for (let i = 0; i < 50; i++) {
+      job = await (await app.request('/api/generate/' + bank.id)).json();
+      if (job.stage === 'PAUSED') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(job.stage).toBe('PAUSED');
+    expect(job.done).toBe(0);
+    expect(job.fail).toBe(0);
   });
 
   it('exports and atomically restores full-site backup while preserving local providers, settings, and rejecting bad checksums', async () => {

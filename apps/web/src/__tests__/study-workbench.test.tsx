@@ -113,12 +113,13 @@ describe('Split-desk Study Workbench interactions', () => {
     await screen.findByText('键盘快捷键测试题');
 
     // Press "1" -> submits option A with deferMastered=false so wrongbook rebrush marks mastered!
-    fireEvent.keyDown(window, { key: '1' });
-    await waitFor(() =>
+    // 放进 waitFor 内重试，避免键盘 effect 注册与事件派发之间的时序竞态
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: '1' });
       expect(submitSpy).toHaveBeenCalledWith(
         expect.objectContaining({ questionId: 1, userAnswer: 'A', deferMastered: false }),
-      ),
-    );
+      );
+    });
 
     // Conflict banner shows dual answers + adopt AI button
     const adoptBtns = await screen.findAllByRole('button', { name: /采纳 AI 答案/ });
@@ -203,15 +204,15 @@ describe('Split-desk Study Workbench interactions', () => {
     );
 
     await screen.findByText(/错题重刷测试题/);
-    fireEvent.keyDown(window, { key: '1' });
-    await waitFor(() =>
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: '1' });
       expect(submitSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           questionId: 9,
           isRebrush: true,
           deferMastered: false,
         }),
-      ),
-    );
+      );
+    });
   });
 });

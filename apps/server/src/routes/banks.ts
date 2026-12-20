@@ -134,6 +134,14 @@ export function createBankRoutes(deps: {
     return c.json(created, 201);
   });
 
+  app.get('/:id/conflicts', (c) => {
+    const ownerId = c.get('ownerId');
+    const bankId = Number(c.req.param('id'));
+    const ids = deps.bankRepo.getFilteredQuestionIds(ownerId, bankId, { status: 'CONFLICT' });
+    const questions = deps.questionRepo.getByIds(ownerId, ids);
+    return c.json({ questions });
+  });
+
   app.post('/:id/batch-chapter', async (c) => {
     const bankId = Number(c.req.param('id'));
     const body = batchChapterSchema.safeParse(await c.req.json());

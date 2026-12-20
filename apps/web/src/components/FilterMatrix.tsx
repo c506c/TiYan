@@ -13,6 +13,7 @@ const STATUS_ITEMS: Array<{ value: StudyFilter['status']; label: string }> = [
   { value: 'ALL', label: '全部未斩' },
   { value: 'UNDONE', label: '仅未做' },
   { value: 'WRONG', label: '未掌握错题' },
+  { value: 'CONFLICT', label: '待复核冲突' },
   { value: 'FAVORITE', label: '收藏题' },
   { value: 'KILLED', label: '已斩题' },
 ];

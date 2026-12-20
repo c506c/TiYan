@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Coins,
   Cpu,
@@ -54,6 +55,9 @@ export function SettingsPage() {
   const [eModel, setEModel] = useState('');
   const [eVision, setEVision] = useState(false);
   const [eParams, setEParams] = useState('');
+  const [ePriceHit, setEPriceHit] = useState('');
+  const [ePriceMiss, setEPriceMiss] = useState('');
+  const [ePriceOut, setEPriceOut] = useState('');
   const [editModels, setEditModels] = useState<string[]>([]);
   const [loadingEditModels, setLoadingEditModels] = useState(false);
 
@@ -140,6 +144,9 @@ export function SettingsPage() {
     setEModel(p.model);
     setEVision(p.supportsVision);
     setEParams(p.requestParamsJson ?? '');
+    setEPriceHit(p.priceHitPerM != null ? String(p.priceHitPerM) : '');
+    setEPriceMiss(p.priceMissPerM != null ? String(p.priceMissPerM) : '');
+    setEPriceOut(p.priceOutPerM != null ? String(p.priceOutPerM) : '');
     setEditModels([]);
   };
 
@@ -158,6 +165,13 @@ export function SettingsPage() {
         wireApi: eWireApi,
         supportsVision: eVision,
         requestParamsJson: eParams.trim() || null,
+        ...(ePriceHit.trim() && ePriceMiss.trim() && ePriceOut.trim()
+          ? {
+              priceHitPerM: Number(ePriceHit),
+              priceMissPerM: Number(ePriceMiss),
+              priceOutPerM: Number(ePriceOut),
+            }
+          : { priceHitPerM: null, priceMissPerM: null, priceOutPerM: null }),
       });
       setEditingId(null);
       setEditModels([]);
@@ -241,8 +255,27 @@ export function SettingsPage() {
         </div>
       )}
 
+      {/* 分段锚点导航 */}
+      <nav className="sticky top-2 z-10 flex flex-wrap gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--bg-glass)] backdrop-blur-md p-1.5 text-xs">
+        {[
+          { id: 'sec-theme', label: '主题' },
+          { id: 'sec-models', label: '模型' },
+          { id: 'sec-prefs', label: '偏好与提示词' },
+          { id: 'sec-usage', label: '用量账本' },
+          { id: 'sec-backup', label: '备份迁移' },
+        ].map((s) => (
+          <a
+            key={s.id}
+            href={`#${s.id}`}
+            className="px-3 py-1.5 rounded-lg text-[var(--text-soft)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-deep)] transition"
+          >
+            {s.label}
+          </a>
+        ))}
+      </nav>
+
       {/* 1. 6 Editorial Material Themes (2x3 Swatch Cards) */}
-      <section className="tiyan-card p-6 space-y-4">
+      <section id="sec-theme" className="tiyan-card p-6 space-y-4 scroll-mt-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Palette className="h-4 w-4 text-[var(--accent)]" />
@@ -319,7 +352,7 @@ export function SettingsPage() {
       </section>
 
       {/* 2. Multi-Provider BYOK AI Configuration */}
-      <section className="tiyan-card p-6 space-y-4">
+      <section id="sec-models" className="tiyan-card p-6 space-y-4 scroll-mt-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-[var(--accent)]" />
@@ -696,6 +729,37 @@ export function SettingsPage() {
                           className="tiyan-input w-full text-xs font-mono"
                         />
                       </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs text-[var(--text-faint)] mb-1">
+                          自定义单价（每百万 Token / ¥，三项都填才生效；留空则不估算成本）
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="number" min="0" step="0.01"
+                            value={ePriceHit}
+                            onChange={(e) => setEPriceHit(e.target.value)}
+                            placeholder="缓存命中"
+                            className="tiyan-input w-full text-xs"
+                            aria-label="缓存命中单价"
+                          />
+                          <input
+                            type="number" min="0" step="0.01"
+                            value={ePriceMiss}
+                            onChange={(e) => setEPriceMiss(e.target.value)}
+                            placeholder="输入未命中"
+                            className="tiyan-input w-full text-xs"
+                            aria-label="输入未命中单价"
+                          />
+                          <input
+                            type="number" min="0" step="0.01"
+                            value={ePriceOut}
+                            onChange={(e) => setEPriceOut(e.target.value)}
+                            placeholder="输出"
+                            className="tiyan-input w-full text-xs"
+                            aria-label="输出单价"
+                          />
+                        </div>
+                      </div>
                     </div>
 
                     {editModels.length > 0 && (
@@ -758,7 +822,7 @@ export function SettingsPage() {
 
       {/* 3. Study & AI Preferences + Custom System Prompts */}
       {settings && (
-        <section className="tiyan-card p-6 space-y-5">
+        <section id="sec-prefs" className="tiyan-card p-6 space-y-5 scroll-mt-20">
           <h2 className="tiyan-heading text-lg font-bold">刷题与 AI 默认偏好</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
             <div>
@@ -845,13 +909,23 @@ export function SettingsPage() {
             >
               <Save className="h-3.5 w-3.5" /> 保存偏好与提示词
             </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await api.updateSettings({ onboardingDismissed: false }).catch(() => {});
+                window.location.assign('/');
+              }}
+              className="tiyan-btn tiyan-btn-ghost px-4 py-2 text-xs"
+            >
+              <BookOpen className="h-3.5 w-3.5" /> 重新查看入门引导
+            </button>
           </div>
         </section>
       )}
 
       {/* 4. AI Token & Cost Usage Ledger */}
       {usage && (
-        <section className="tiyan-card p-6 space-y-4">
+        <section id="sec-usage" className="tiyan-card p-6 space-y-4 scroll-mt-20">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Coins className="h-4 w-4 text-[var(--warn)]" />
@@ -877,8 +951,10 @@ export function SettingsPage() {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
             <div className="rounded-xl bg-[var(--bg-sunken)] p-3">
-              <div className="text-xs text-[var(--text-faint)]">参考费用（峰谷估算）</div>
-              <div className="font-mono text-lg font-bold">¥{usage.estimatedCny.toFixed(4)}</div>
+              <div className="text-xs text-[var(--text-faint)]">参考成本（估算，非账单）</div>
+              <div className="font-mono text-lg font-bold">
+                {usage.estimatedCny !== null ? `¥${usage.estimatedCny.toFixed(4)}` : '—'}
+              </div>
             </div>
             <div className="rounded-xl bg-[var(--bg-sunken)] p-3">
               <div className="text-xs text-[var(--text-faint)]">前缀缓存命中率</div>
@@ -899,11 +975,19 @@ export function SettingsPage() {
               </div>
             </div>
           </div>
+          <p className="text-[11px] text-[var(--text-faint)] leading-relaxed">
+            {usage.estimatedCny === null
+              ? `当前 ${usage.unpricedModels.join('、') || '部分模型'} 未配置单价，无法估算成本，仅展示 Token 用量。可在上方模型配置中填写自定义单价；第三方服务商定价随时变动，此处不猜测价格。`
+              : usage.costBasis === 'deepseek_estimate'
+                ? '按 DeepSeek 官方峰谷价估算，含法定节假日与北京时间时段系数。'
+                : '按你配置的自定义单价估算。'}
+            {' '}金额仅为参考，以服务商实际账单为准。
+          </p>
         </section>
       )}
 
       {/* 5. Full-Site Atomic Backup & Restore */}
-      <section className="tiyan-card p-6 space-y-3">
+      <section id="sec-backup" className="tiyan-card p-6 space-y-3 scroll-mt-20">
         <h2 className="tiyan-heading text-lg font-bold">全量数据备份与迁移</h2>
         <p className="text-xs text-[var(--text-soft)]">
           一键打包全部题库、配图、学习进度、错题本、收藏、斩题、笔记、问 AI 历史与刷题时长（带 SHA-256 校验，不含明文 API Key）。恢复时采用事务原子替换，本机模型与偏好设置不受影响。

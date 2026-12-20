@@ -33,7 +33,7 @@ export class StatsRepo {
       .prepare(
         `SELECT DISTINCT question_id FROM attempt_records
          WHERE owner_id = ? AND answered_at >= ? AND answered_at < ?
-           AND correct_known = 1 AND correct = 0
+           AND correct_known = 1 AND correct = 0 AND assisted = 0
          ORDER BY answered_at DESC`,
       )
       .all(ownerId, start, end) as { question_id: number }[];
@@ -47,13 +47,13 @@ export class StatsRepo {
 
     const todayAttempts = (
       this.db
-        .prepare('SELECT COUNT(*) AS c FROM attempt_records WHERE owner_id = ? AND answered_at >= ?')
+        .prepare('SELECT COUNT(*) AS c FROM attempt_records WHERE owner_id = ? AND answered_at >= ? AND assisted = 0')
         .get(ownerId, todayStart) as { c: number }
     ).c;
 
     const totalAttempts = (
       this.db
-        .prepare('SELECT COUNT(*) AS c FROM attempt_records WHERE owner_id = ?')
+        .prepare('SELECT COUNT(*) AS c FROM attempt_records WHERE owner_id = ? AND assisted = 0')
         .get(ownerId) as { c: number }
     ).c;
 
@@ -72,7 +72,7 @@ export class StatsRepo {
     const accuracyRow = this.db
       .prepare(
         `SELECT COUNT(*) AS known_cnt, SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END) AS ok_cnt
-         FROM attempt_records WHERE owner_id = ? AND correct_known = 1`,
+         FROM attempt_records WHERE owner_id = ? AND correct_known = 1 AND assisted = 0`,
       )
       .get(ownerId) as { known_cnt: number; ok_cnt: number | null };
 
@@ -85,7 +85,7 @@ export class StatsRepo {
     const attemptRows = this.db
       .prepare(
         `SELECT answered_at, correct, correct_known FROM attempt_records
-         WHERE owner_id = ? AND answered_at >= ?`,
+         WHERE owner_id = ? AND answered_at >= ? AND assisted = 0`,
       )
       .all(ownerId, rangeStartMs) as {
       answered_at: number;
@@ -148,7 +148,7 @@ export class StatsRepo {
                 SUM(CASE WHEN ar.correct_known = 1 AND ar.correct = 1 THEN 1 ELSE 0 END) AS ok_cnt,
                 AVG(CASE WHEN ar.duration_ms > 0 THEN ar.duration_ms END) AS avg_dur_ms
          FROM banks b
-         LEFT JOIN attempt_records ar ON ar.owner_id = b.owner_id AND ar.bank_id = b.id
+         LEFT JOIN attempt_records ar ON ar.owner_id = b.owner_id AND ar.bank_id = b.id AND ar.assisted = 0
          WHERE b.owner_id = ? AND b.is_group = 0 AND b.archived = 0
          GROUP BY b.id
          ORDER BY attempts DESC, b.updated_at DESC`,

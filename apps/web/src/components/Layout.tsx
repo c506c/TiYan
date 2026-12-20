@@ -15,9 +15,11 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { CommandPalette } from './CommandPalette';
+import { ShortcutsHelp } from './ShortcutsHelp';
 
 const NAV_ITEMS = [
   { to: '/', label: '题匣书架', icon: BookOpen, exact: true },
+  { to: '/search', label: '全库检索', icon: Search, exact: false },
   { to: '/wrongbook', label: '错题手札', icon: AlertTriangle, exact: false },
   { to: '/stats', label: '研习统计', icon: BarChart3, exact: false },
   { to: '/settings', label: '书案设置', icon: Settings, exact: false },
@@ -51,16 +53,24 @@ export function TiYanSealLogo({ compact = false }: { compact?: boolean }) {
 export function Layout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const { effectiveMode, toggleDark } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Global Ctrl+K / Cmd+K command palette shortcut
+  // Global Ctrl+K / Cmd+K command palette + "?" shortcuts help
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((v) => !v);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', handler);
@@ -109,7 +119,7 @@ export function Layout({ children }: { children: ReactNode }) {
             {!railCompact && <span>压印导入题库</span>}
           </button>
 
-          {NAV_ITEMS.map(({ to, label, icon: Icon, exact }) => (
+          {NAV_ITEMS.filter((n) => n.to !== '/search').map(({ to, label, icon: Icon, exact }) => (
             <NavLink
               key={to}
               to={to}
@@ -166,6 +176,25 @@ export function Layout({ children }: { children: ReactNode }) {
             )}
             {!railCompact && <span>{effectiveMode === 'dark' ? '切回日间纸卷' : '切换夜间柔光'}</span>}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            className={`w-full flex items-center gap-2.5 rounded-[var(--radius-btn)] py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-sunken)] hover:text-[var(--text-ink)] transition ${
+              railCompact ? 'justify-center px-0' : 'px-3 justify-between'
+            }`}
+            title="键盘快捷键帮助 (?)"
+          >
+            <span className="flex items-center gap-2">
+              <Command className="h-3.5 w-3.5" />
+              {!railCompact && <span>快捷键帮助</span>}
+            </span>
+            {!railCompact && (
+              <kbd className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] bg-[var(--bg-surface)] border border-[var(--line)]">
+                ?
+              </kbd>
+            )}
+          </button>
         </div>
       </aside>
 
@@ -205,9 +234,9 @@ export function Layout({ children }: { children: ReactNode }) {
       {/* Main Editorial Workspace */}
       <main className="flex-1 min-w-0 pb-20 md:pb-8">{children}</main>
 
-      {/* Mobile Bottom 4-Tab Dock */}
+      {/* Mobile Bottom 5-Tab Dock */}
       {!isImmersive && (
-        <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 h-16 border-t border-[var(--line)] bg-[var(--bg-glass)] backdrop-blur-md grid grid-cols-4">
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 h-16 border-t border-[var(--line)] bg-[var(--bg-glass)] backdrop-blur-md grid grid-cols-5">
           {NAV_ITEMS.map(({ to, label, icon: Icon, exact }) => (
             <NavLink
               key={to}
@@ -227,6 +256,7 @@ export function Layout({ children }: { children: ReactNode }) {
       )}
 
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

@@ -65,7 +65,7 @@ export function createApp(deps: AppDeps) {
   const llmClient = new LlmClient();
   const threeMinistries = new ThreeMinistriesService(deps.db, llmClient, providerRepo, questionRepo);
   const importWorker = new ImportWorker(deps.db, deps.config, bankRepo, questionRepo);
-  const generateWorker = new GenerateWorker(deps.db, questionRepo, threeMinistries);
+  const generateWorker = new GenerateWorker(deps.db, questionRepo, threeMinistries, providerRepo);
   const backupService = new BackupService();
 
   const getAiRunners = async (ownerId: string): Promise<RunImportOptions> => {

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { ReasoningEffortSchema, type ChatTurn } from '@tiyan/shared';
+import { ReasoningEffortSchema, type ChatTurn, type QuestionDto } from '@tiyan/shared';
 import { z } from 'zod';
 import type { AppDb } from '../db/database.js';
 import type { AppVariables } from '../middleware/auth-context.js';
@@ -38,11 +38,17 @@ export function createAiRoutes(deps: {
         ? q.aiAnswer ?? q.answer
         : q.originalAnswer ?? q.answer;
 
-    const updated = deps.questionRepo.updateQuestion(ownerId, qid, {
+    const patch: Partial<QuestionDto> = {
       answer: chosenAnswer,
       originalAnswer: null,
       answerVerified: true,
-    });
+    };
+    // 维持原答案时，若此前覆盖过解析，则恢复上一版旧解析，避免答案与解析互相矛盾。
+    if (body.data.choice === 'original' && q.previousAnalysis?.trim()) {
+      patch.analysis = q.previousAnalysis;
+      patch.previousAnalysis = null;
+    }
+    const updated = deps.questionRepo.updateQuestion(ownerId, qid, patch);
     return c.json(updated);
   });
 

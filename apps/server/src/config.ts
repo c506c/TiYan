@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectDir = fileURLToPath(new URL('../../../', import.meta.url));
 
 export interface AppConfig {
   port: number;
@@ -13,18 +16,18 @@ export interface AppConfig {
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const defaultDataDir = process.env.DATA_DIR
     ? path.resolve(process.env.DATA_DIR)
-    : path.resolve(process.cwd(), 'data');
+    : path.join(projectDir, 'data');
   const dataDir = overrides.dataDir ? path.resolve(overrides.dataDir) : defaultDataDir;
 
   return {
-    port: overrides.port ?? Number(process.env.PORT ?? 3001),
+    port: overrides.port ?? Number(process.env.PORT ?? 3099),
     dataDir,
     dbPath: overrides.dbPath ?? path.join(dataDir, 'tiyan.db'),
     imagesDir: overrides.imagesDir ?? path.join(dataDir, 'question_images'),
     importsDir: overrides.importsDir ?? path.join(dataDir, 'imports'),
     webDistDir:
       overrides.webDistDir ??
-      path.resolve(process.cwd(), 'apps', 'web', 'dist'),
+      path.join(projectDir, 'apps', 'web', 'dist'),
   };
 }
 
