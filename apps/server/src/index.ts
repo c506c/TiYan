@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import { isLoopbackAddress } from './middleware/local-guard.js';
 import { createApp } from './app.js';
 import { cleanupStaleImports, ensureDataDirs, loadConfig } from './config.js';
 import { openDatabase } from './db/database.js';
@@ -20,8 +21,15 @@ if (recovered.pausedImports > 0 || recovered.pausedGenerates > 0) {
 
 const app = createApp({ db, config });
 
-serve({ fetch: app.fetch, port: config.port }, (info) => {
-  console.log(`[TiYan] Server listening on http://127.0.0.1:${info.port}`);
+// 默认只绑定回环地址，避免无鉴权的本地 API 被同网段设备访问；需要局域网访问时显式设置 HOST。
+serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
+  const displayHost = config.host.includes(':') ? `[${config.host}]` : config.host;
+  console.log(`[TiYan] Server listening on http://${displayHost}:${info.port}`);
+  if (!isLoopbackAddress(config.host)) {
+    console.warn(
+      `[TiYan] 警告：HOST=${config.host} 已对非本机地址开放。本应用没有登录鉴权，请只在可信局域网内使用，切勿暴露到公网。`,
+    );
+  }
   console.log(`[TiYan] DATA_DIR: ${config.dataDir}`);
   // node:sqlite 在 Node 22 为实验特性（启动会打印 ExperimentalWarning），Node 24 起稳定。
   // 当前版本实测可用，仅作提示，不阻断启动。
