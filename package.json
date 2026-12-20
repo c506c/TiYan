@@ -1,6 +1,6 @@
 {
   "name": "tiyan",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "题砚 TiYan — 本地优先、自带 API Key 的书案式智能刷题与精解工作台",
   "license": "MIT",

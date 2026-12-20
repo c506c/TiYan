@@ -34,7 +34,7 @@
 
 ### 方式 A：Windows 便携版（推荐给非开发者）
 
-1. 到仓库 **Releases** 下载 `tiyan-v0.1.0-win64.zip` 并解压（无需安装 Node.js）。
+1. 到仓库 **Releases** 下载 `tiyan-v0.1.1-win64.zip` 并解压（无需安装 Node.js）。
 2. 双击 `启动题砚.vbs`，浏览器会自动打开 <http://127.0.0.1:3099/>。
 3. 首页点「一键载入示范题册（12 题）」即可立刻体验；要导入自己的题库点「导入题库」。
 4. 停止服务：双击 `停止题砚.cmd`。
@@ -133,17 +133,18 @@ tiyan/
 npm ci
 npm run build      # shared -> web -> server
 npm test           # shared / server / web 全部测试
-npm run release:win  # 生成 release/tiyan-v0.1.0-win64(.zip)（需 Windows 与 runtime/node.exe）
+npm run release:win  # 生成 release/tiyan-v0.1.1-win64(.zip)（需 Windows 与 runtime/node.exe）
 ```
 
 - `npm run release:win` 会把构建产物、服务端生产依赖闭包、Node 24 运行时与启动脚本打进便携版；**不会包含 `data/`、`run/`、源码、测试、日志**。
 - 不需要打包时可直接删除 `release/`（已加入 `.gitignore`）。
 
-## 版本状态（v0.1.0）
+## 版本状态（v0.1.1）
 
 首个公开版本已重点加固以下可靠性问题：
 
 - 模拟考答案 / 计时 / 题号自动保存草稿，刷新与重进可恢复；交卷始终二次确认；题库详情与首页可继续未交卷考试并查看历史记录。
+- 本地服务边界加固：服务端默认仅绑定 `127.0.0.1`，并校验 `Host` / `Origin` / `Sec-Fetch-Site` 与写请求内容类型，阻断 DNS rebinding 与跨站 CSRF（`/api/backup/restore`、模型配置等写接口不再可被外部网页调用）；显式 `HOST=0.0.0.0` 才开放局域网。
 - 背题模式与「提前偷看答案」后的作答只记为开卷练习：不计正确率、已刷覆盖、错题本与掌握度；考试的未作答题不再计入已刷统计。
 - 批量 AI 生成前先做预检（题数 / Token / 参考费用 / 风险勾选）；失败题可单独重跑；覆写解析前自动存档旧版。
 - 冲突复核台支持选项原文高亮、重复选项警告、键盘连审、无作答记录；AI 文字答案可自动对齐到选项字母。
