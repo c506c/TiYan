@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import type { AppConfig } from './config.js';
 import type { AppDb } from './db/database.js';
 import { authContextMiddleware, type AppVariables } from './middleware/auth-context.js';
+import { createLocalGuard } from './middleware/local-guard.js';
 import { BankRepo } from './repos/bank-repo.js';
 import { ExamRepo } from './repos/exam-repo.js';
 import { ProviderRepo } from './repos/provider-repo.js';
@@ -54,6 +55,8 @@ const STATIC_MIME: Record<string, string> = {
 export function createApp(deps: AppDeps) {
   const app = new Hono<{ Variables: AppVariables }>();
 
+  // 本地服务边界：Host / Origin / Content-Type 校验，必须挂在所有路由之前。
+  app.use('*', createLocalGuard(deps.config));
   app.use('/api/*', authContextMiddleware);
 
   const questionRepo = new QuestionRepo(deps.db);
