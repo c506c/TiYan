@@ -5,6 +5,7 @@ import { cleanupStaleImports, ensureDataDirs, loadConfig } from './config.js';
 import { openDatabase } from './db/database.js';
 import { runMigrations } from './db/migrations.js';
 import { recoverInterruptedJobs } from './db/startup-recovery.js';
+import { createGracefulShutdown } from './shutdown.js';
 
 const config = loadConfig();
 ensureDataDirs(config);
@@ -22,7 +23,7 @@ if (recovered.pausedImports > 0 || recovered.pausedGenerates > 0) {
 const app = createApp({ db, config });
 
 // 默认只绑定回环地址，避免无鉴权的本地 API 被同网段设备访问；需要局域网访问时显式设置 HOST。
-serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
+const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   const displayHost = config.host.includes(':') ? `[${config.host}]` : config.host;
   console.log(`[TiYan] Server listening on http://${displayHost}:${info.port}`);
   if (!isLoopbackAddress(config.host)) {
@@ -41,3 +42,22 @@ serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => 
     );
   }
 });
+
+const shutdown = createGracefulShutdown({
+  db,
+  closeServer: () =>
+    new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+      // 及时关闭空闲 keep-alive 连接，避免等待浏览器连接超时
+      if ('closeIdleConnections' in server && typeof server.closeIdleConnections === 'function') {
+        server.closeIdleConnections();
+      }
+    }),
+});
+
+process.once('SIGINT', () => void shutdown('SIGINT'));
+process.once('SIGTERM', () => void shutdown('SIGTERM'));
+if (process.env.TIYAN_SHUTDOWN_ON_STDIN_END === '1') {
+  process.stdin.resume();
+  process.stdin.once('end', () => void shutdown('stdin-eof'));
+}

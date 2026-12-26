@@ -18,6 +18,7 @@ import type { AppDb } from '../db/database.js';
 import type { BankRepo } from '../repos/bank-repo.js';
 import type { QuestionRepo } from '../repos/question-repo.js';
 import { sanitizeImageFilename } from '../routes/images.js';
+import { extractInlineImagesFromQuestionFields } from '../utils/validation.js';
 
 export interface ImportJobDto {
   id: string;
@@ -591,22 +592,12 @@ export class ImportWorker {
   }
 
   private extractInlineImgTokens(q: ParsedQuestion): ParsedQuestion {
-    const imgs = new Set(q.images ?? []);
-    const clean = (s: string | null) => {
-      if (!s) return s;
-      return s
-        .replace(/\[\[IMG:([a-zA-Z0-9._-]+)\]\]/g, (_, name) => {
-          const safe = sanitizeImageFilename(name);
-          if (safe) imgs.add(safe);
-          return '';
-        })
-        .trim();
-    };
+    const extracted = extractInlineImagesFromQuestionFields(q);
     return {
-      ...q,
-      stem: clean(q.stem) ?? '',
-      sharedStem: clean(q.sharedStem),
-      images: [...imgs],
+      ...extracted,
+      stem: extracted.stem ?? '',
+      sharedStem: extracted.sharedStem ?? null,
+      analysis: extracted.analysis ?? null,
     };
   }
 
@@ -773,54 +764,90 @@ export class ImportWorker {
       });
     };
 
-    const finalQuestions: Partial<ShuaQuestionJson>[] = rawQuestions.map((q) => ({
-      ...q,
-      stem: rewriteTextTokens(q.stem) ?? '',
-      sharedStem: rewriteTextTokens(q.sharedStem),
-      analysis: rewriteTextTokens(q.analysis),
-      images: (q.images ?? []).map((img) => {
-        const safe = sanitizeImageFilename(img);
-        return (safe && renameMap.get(safe)) || img;
-      }),
-    }));
+    const finalQuestions: Partial<ShuaQuestionJson>[] = rawQuestions.map((q) => {
+      const mapped = {
+        ...q,
+        stem: rewriteTextTokens(q.stem) ?? '',
+        sharedStem: rewriteTextTokens(q.sharedStem),
+        analysis: rewriteTextTokens(q.analysis),
+        images: (q.images ?? []).map((img) => {
+          const safe = sanitizeImageFilename(img);
+          return (safe && renameMap.get(safe)) || img;
+        }),
+      };
+      return extractInlineImagesFromQuestionFields(mapped);
+    });
+
+    // Stage copied image files before mutating DB so disk errors fail cleanly
+    const stagedCopies: Array<{ tmpPath: string; dest: string }> = [];
+    if (filesToCopy.length > 0) {
+      fs.mkdirSync(this.config.imagesDir, { recursive: true });
+      const stageTag = crypto.randomBytes(4).toString('hex');
+      try {
+        for (const f of filesToCopy) {
+          const tmpPath = path.join(
+            this.config.imagesDir,
+            `.imp_${stageTag}_${path.basename(f.dest)}.tmp`,
+          );
+          fs.copyFileSync(f.src, tmpPath);
+          stagedCopies.push({ tmpPath, dest: f.dest });
+        }
+      } catch (err) {
+        for (const item of stagedCopies) {
+          try {
+            fs.rmSync(item.tmpPath, { force: true });
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+        throw err;
+      }
+    }
 
     let bankId: number;
 
-    this.db.transaction(() => {
-      // Re-check COMPLETED inside transaction to prevent concurrent double-commits
-      const cur = this.db
-        .prepare('SELECT stage FROM import_jobs WHERE owner_id = ? AND id = ?')
-        .get(ownerId, jobId) as { stage: string } | undefined;
-      if (cur?.stage === 'COMPLETED') {
-        throw new Error('该导入任务已完成入库，请勿重复提交');
-      }
+    try {
+      this.db.transaction(() => {
+        // Re-check COMPLETED inside transaction to prevent concurrent double-commits
+        const cur = this.db
+          .prepare('SELECT stage FROM import_jobs WHERE owner_id = ? AND id = ?')
+          .get(ownerId, jobId) as { stage: string } | undefined;
+        if (cur?.stage === 'COMPLETED') {
+          throw new Error('该导入任务已完成入库，请勿重复提交');
+        }
 
-      if (targetId) {
-        const existing = this.bankRepo.getBank(ownerId, targetId);
-        if (!existing || existing.isGroup) throw new Error('目标追加题库不存在');
-        bankId = existing.id;
-      } else {
-        const created = this.bankRepo.createBank(ownerId, {
-          name: (input.bankName ?? String(row.bank_name)).trim() || '新建题库',
-          sourceFileName: (row.source_name as string | null) ?? null,
-        });
-        bankId = created.id;
+        if (targetId) {
+          const existing = this.bankRepo.getBank(ownerId, targetId);
+          if (!existing || existing.isGroup) throw new Error('目标追加题库不存在');
+          bankId = existing.id;
+        } else {
+          const created = this.bankRepo.createBank(ownerId, {
+            name: (input.bankName ?? String(row.bank_name)).trim() || '新建题库',
+            sourceFileName: (row.source_name as string | null) ?? null,
+          });
+          bankId = created.id;
+        }
+        this.questionRepo.insertMany(ownerId, bankId, finalQuestions);
+        this.db
+          .prepare(
+            `UPDATE import_jobs SET stage = 'COMPLETED', target_bank_id = ?, message = ?, error_message = NULL, updated_at = ?
+             WHERE owner_id = ? AND id = ?`,
+          )
+          .run(bankId, `已成功入库 ${finalQuestions.length} 题`, Date.now(), ownerId, jobId);
+      });
+    } catch (err) {
+      for (const item of stagedCopies) {
+        try {
+          fs.rmSync(item.tmpPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
       }
-      this.questionRepo.insertMany(ownerId, bankId, finalQuestions);
-      this.db
-        .prepare(
-          `UPDATE import_jobs SET stage = 'COMPLETED', target_bank_id = ?, message = ?, error_message = NULL, updated_at = ?
-           WHERE owner_id = ? AND id = ?`,
-        )
-        .run(bankId, `已成功入库 ${finalQuestions.length} 题`, Date.now(), ownerId, jobId);
-    });
+      throw err;
+    }
 
-    // Only write image files after DB transaction succeeds
-    if (filesToCopy.length > 0) {
-      fs.mkdirSync(this.config.imagesDir, { recursive: true });
-      for (const f of filesToCopy) {
-        fs.copyFileSync(f.src, f.dest);
-      }
+    for (const item of stagedCopies) {
+      fs.renameSync(item.tmpPath, item.dest);
     }
 
     return { bankId: bankId!, addedCount: finalQuestions.length };

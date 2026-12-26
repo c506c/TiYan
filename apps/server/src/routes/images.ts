@@ -4,6 +4,11 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import type { AppConfig } from '../config.js';
 import type { AppVariables } from '../middleware/auth-context.js';
+import {
+  assertFileSizeLimit,
+  isValidImageBytes,
+  MAX_IMAGE_BYTES,
+} from '../utils/validation.js';
 
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 
@@ -34,10 +39,16 @@ export function createImageRoutes(deps: { config: AppConfig }) {
     if (!(file instanceof File)) {
       return c.json({ error: '缺少图片文件字段 file' }, 400);
     }
+    assertFileSizeLimit(file, MAX_IMAGE_BYTES, '图片');
     const origExt = path.extname(file.name || '').toLowerCase();
-    const ext = MIME_BY_EXT[origExt] ? origExt : '.png';
-    const filename = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+    if (!MIME_BY_EXT[origExt]) {
+      return c.json({ error: '不支持的图片格式' }, 400);
+    }
     const bytes = Buffer.from(await file.arrayBuffer());
+    if (!isValidImageBytes(bytes, origExt)) {
+      return c.json({ error: '图片文件内容无效或与扩展名不匹配' }, 400);
+    }
+    const filename = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${origExt}`;
     fs.mkdirSync(deps.config.imagesDir, { recursive: true });
     fs.writeFileSync(path.join(deps.config.imagesDir, filename), bytes);
     return c.json({ filename, url: `/api/images/${filename}` }, 201);

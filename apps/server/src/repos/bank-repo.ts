@@ -6,6 +6,7 @@ import {
 } from '@tiyan/shared';
 import type { AppDb } from '../db/database.js';
 import type { QuestionRepo } from './question-repo.js';
+import { collectQuestionImages, IMAGE_GC_GRACE_MS } from '../utils/validation.js';
 
 interface BankRow {
   id: number;
@@ -318,6 +319,15 @@ export class BankRepo {
       .get(ownerId, bankId) as { id: number; is_group: number } | undefined;
     if (!row) return false;
 
+    const immediateCandidates = new Set<string>();
+    if (!row.is_group) {
+      for (const q of this.questionRepo.listByBank(ownerId, bankId)) {
+        for (const img of collectQuestionImages(q)) {
+          immediateCandidates.add(img);
+        }
+      }
+    }
+
     this.db.transaction(() => {
       if (row.is_group) {
         // Virtual group delete behaves like split: unlink children, never destroy their questions
@@ -328,7 +338,7 @@ export class BankRepo {
       this.db.prepare('DELETE FROM banks WHERE owner_id = ? AND id = ?').run(ownerId, bankId);
     });
 
-    this.questionRepo.gcUnreferencedImages(imagesDir);
+    this.questionRepo.gcUnreferencedImages(imagesDir, IMAGE_GC_GRACE_MS, immediateCandidates);
     return true;
   }
 

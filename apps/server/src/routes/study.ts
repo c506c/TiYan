@@ -3,6 +3,7 @@ import { StudyFilterSchema, StudyModeSchema } from '@tiyan/shared';
 import { z } from 'zod';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { StudyRepo } from '../repos/study-repo.js';
+import { parsePositiveIntParam } from '../utils/validation.js';
 
 const sessionSchema = z.object({
   bankId: z.number().int(),
@@ -68,7 +69,8 @@ export function createStudyRoutes(deps: { studyRepo: StudyRepo }) {
   });
 
   app.post('/questions/:id/favorite', (c) => {
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的题目 ID' }, 400);
     try {
       return c.json(deps.studyRepo.toggleFavorite(c.get('ownerId'), id));
     } catch (err) {
@@ -77,7 +79,8 @@ export function createStudyRoutes(deps: { studyRepo: StudyRepo }) {
   });
 
   app.post('/questions/:id/kill', (c) => {
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的题目 ID' }, 400);
     try {
       return c.json(deps.studyRepo.toggleKill(c.get('ownerId'), id));
     } catch (err) {

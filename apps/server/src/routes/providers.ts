@@ -4,10 +4,11 @@ import { z } from 'zod';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { ProviderRepo } from '../repos/provider-repo.js';
 import type { LlmClient } from '../services/llm-client.js';
+import { httpUrlSchema, parsePositiveIntParam } from '../utils/validation.js';
 
 const createProviderSchema = z.object({
   name: z.string().min(1),
-  baseUrl: z.string().url(),
+  baseUrl: httpUrlSchema,
   apiKey: z.string().min(1),
   model: z.string().min(1),
   wireApi: WireApiSchema.optional(),
@@ -41,7 +42,8 @@ export function createProviderRoutes(deps: {
   });
 
   app.patch('/:id', async (c) => {
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的模型 ID' }, 400);
     const body = updateProviderSchema.safeParse(await c.req.json());
     if (!body.success) return c.json({ error: body.error.message }, 400);
     const updated = deps.providerRepo.update(c.get('ownerId'), id, body.data);
@@ -50,7 +52,8 @@ export function createProviderRoutes(deps: {
   });
 
   app.delete('/:id', (c) => {
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的模型 ID' }, 400);
     const ok = deps.providerRepo.delete(c.get('ownerId'), id);
     if (!ok) return c.json({ error: '模型配置不存在' }, 404);
     return c.json({ ok: true });
@@ -58,7 +61,8 @@ export function createProviderRoutes(deps: {
 
   app.post('/:id/test', async (c) => {
     const ownerId = c.get('ownerId');
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的模型 ID' }, 400);
     const prov = deps.providerRepo.getFull(ownerId, id);
     if (!prov) return c.json({ error: '模型配置不存在' }, 404);
     const started = Date.now();
@@ -83,7 +87,7 @@ export function createProviderRoutes(deps: {
 
   app.post('/fetch-models', async (c) => {
     const body = z
-      .object({ baseUrl: z.string().url(), apiKey: z.string().min(1) })
+      .object({ baseUrl: httpUrlSchema, apiKey: z.string().min(1) })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ ok: false, error: '请先填写合法的 Base URL 和 API Key' }, 400);
     try {
@@ -95,7 +99,9 @@ export function createProviderRoutes(deps: {
   });
 
   app.get('/:id/models', async (c) => {
-    const prov = deps.providerRepo.getFull(c.get('ownerId'), Number(c.req.param('id')));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的模型 ID' }, 400);
+    const prov = deps.providerRepo.getFull(c.get('ownerId'), id);
     if (!prov) return c.json({ error: '模型配置不存在' }, 404);
     try {
       const models = await deps.llmClient.listModels(prov);
@@ -106,7 +112,9 @@ export function createProviderRoutes(deps: {
   });
 
   app.get('/:id/balance', async (c) => {
-    const prov = deps.providerRepo.getFull(c.get('ownerId'), Number(c.req.param('id')));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的模型 ID' }, 400);
+    const prov = deps.providerRepo.getFull(c.get('ownerId'), id);
     if (!prov) return c.json({ error: '模型配置不存在' }, 404);
     const bal = await deps.llmClient.queryDeepSeekBalance(prov);
     return c.json(bal);

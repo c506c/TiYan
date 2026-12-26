@@ -383,6 +383,14 @@ export class ThreeMinistriesService {
     const answerPrompt = getEffectivePrompt(this.db, ownerId, 'ANSWER');
     const qText = formatCompactQuestion(q);
 
+    // Derive an internal AbortController linked to caller signal so primary failure cancels secondaries
+    const runController = new AbortController();
+    const onExternalAbort = () => runController.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) runController.abort();
+      else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     // Launch secondary consensus models in parallel (non-streaming) if Three-Ministries enabled
     const secPromise =
       opts.useThreeMinistries && secondaries.length > 0
@@ -397,7 +405,7 @@ export class ThreeMinistriesService {
                   jsonMode: true,
                   maxTokens: 1200,
                   reasoningEffort: 'low',
-                  signal: opts.signal,
+                  signal: runController.signal,
                 });
                 this.providerRepo.recordUsage(ownerId, sec, 'deep_solve_secondary', res.usage);
                 const parsed = extractJsonFromText(res.content) as {
@@ -428,68 +436,81 @@ export class ThreeMinistriesService {
     let primaryRes = null;
     let lastErr: unknown = null;
 
-    for (let attempt = 0; attempt < backoffs.length; attempt++) {
-      if (backoffs[attempt] > 0) await sleep(backoffs[attempt]);
-      try {
-        const res = await this.client.chatStream(
-          primary,
-          {
-            messages: [
-              { role: 'system', content: deepPrompt },
-              { role: 'user', content: qText },
-            ],
-            maxTokens: 4096,
-            reasoningEffort: opts.reasoningEffort,
-            signal: opts.signal,
-          },
-          (delta) => {
-            void onEvent({ event: delta.type, data: { text: delta.text } });
-          },
-        );
-        // Never persist empty or mid-sentence truncated responses as complete
-        if (!res.content.trim()) {
-          throw new Error(res.truncated ? '模型输出被截断且正文为空' : '模型返回空内容');
+    try {
+      for (let attempt = 0; attempt < backoffs.length; attempt++) {
+        if (backoffs[attempt] > 0) await sleep(backoffs[attempt]);
+        try {
+          const res = await this.client.chatStream(
+            primary,
+            {
+              messages: [
+                { role: 'system', content: deepPrompt },
+                { role: 'user', content: qText },
+              ],
+              maxTokens: 4096,
+              reasoningEffort: opts.reasoningEffort,
+              signal: runController.signal,
+            },
+            async (delta) => {
+              if (runController.signal.aborted) return;
+              try {
+                await onEvent({ event: delta.type, data: { text: delta.text } });
+              } catch {
+                // ignore SSE write errors after client disconnect
+              }
+            },
+          );
+          // Never persist empty or mid-sentence truncated responses as complete
+          if (!res.content.trim()) {
+            throw new Error(res.truncated ? '模型输出被截断且正文为空' : '模型返回空内容');
+          }
+          if (res.truncated && attempt < backoffs.length - 1) {
+            throw new Error('模型输出被截断（length），正在重试');
+          }
+          primaryRes = res;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const retryable =
+            isRetryableError(err) ||
+            (err instanceof Error && err.message.includes('截断'));
+          if (!retryable || attempt === backoffs.length - 1) throw err;
+          await onEvent({ event: 'retry', data: { attempt: attempt + 1 } });
         }
-        if (res.truncated && attempt < backoffs.length - 1) {
-          throw new Error('模型输出被截断（length），正在重试');
-        }
-        primaryRes = res;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const retryable =
-          isRetryableError(err) ||
-          (err instanceof Error && err.message.includes('截断'));
-        if (!retryable || attempt === backoffs.length - 1) throw err;
-        await onEvent({ event: 'retry', data: { attempt: attempt + 1 } });
       }
+
+      if (!primaryRes) throw lastErr ?? new Error('深度解题失败');
+      this.providerRepo.recordUsage(ownerId, primary, 'deep_solve', primaryRes.usage);
+
+      const parsedPrimary = parseDeepSolveMarkdown(primaryRes.content);
+      const secResults = (await secPromise).filter(
+        (x): x is { provider: LlmProviderRecord; verdict: SingleModelVerdict } => x !== null,
+      );
+
+      const agg = aggregateVerdicts(
+        q,
+        {
+          answer: parsedPrimary.answer ?? q.answer ?? '',
+          analysis: parsedPrimary.analysis,
+          confidence: parsedPrimary.confidence,
+        },
+        secResults,
+      );
+
+      const updated = this.applyVerdictToQuestion(ownerId, q, agg, {
+        deepSolved: !primaryRes.truncated,
+      });
+      await onEvent({
+        event: 'done',
+        data: { question: updated, usage: primaryRes.usage, truncated: primaryRes.truncated },
+      });
+      return updated;
+    } catch (err) {
+      runController.abort();
+      void secPromise.catch(() => {});
+      throw err;
+    } finally {
+      opts.signal?.removeEventListener('abort', onExternalAbort);
     }
-
-    if (!primaryRes) throw lastErr ?? new Error('深度解题失败');
-    this.providerRepo.recordUsage(ownerId, primary, 'deep_solve', primaryRes.usage);
-
-    const parsedPrimary = parseDeepSolveMarkdown(primaryRes.content);
-    const secResults = (await secPromise).filter(
-      (x): x is { provider: LlmProviderRecord; verdict: SingleModelVerdict } => x !== null,
-    );
-
-    const agg = aggregateVerdicts(
-      q,
-      {
-        answer: parsedPrimary.answer ?? q.answer ?? '',
-        analysis: parsedPrimary.analysis,
-        confidence: parsedPrimary.confidence,
-      },
-      secResults,
-    );
-
-    const updated = this.applyVerdictToQuestion(ownerId, q, agg, {
-      deepSolved: !primaryRes.truncated,
-    });
-    await onEvent({
-      event: 'done',
-      data: { question: updated, usage: primaryRes.usage, truncated: primaryRes.truncated },
-    });
-    return updated;
   }
 }

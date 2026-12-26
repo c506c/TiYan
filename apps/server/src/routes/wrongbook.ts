@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { StudyRepo } from '../repos/study-repo.js';
+import { parsePositiveIntParam } from '../utils/validation.js';
 
 const tabSchema = z.enum(['unmastered', 'mastered', 'flagged', 'favorites', 'killed']);
 
@@ -21,7 +22,8 @@ export function createWrongbookRoutes(deps: { studyRepo: StudyRepo }) {
   });
 
   app.patch('/:questionId', async (c) => {
-    const qid = Number(c.req.param('questionId'));
+    const qid = parsePositiveIntParam(c.req.param('questionId'));
+    if (!qid) return c.json({ error: '无效的题目 ID' }, 400);
     const body = patchWrongSchema.safeParse(await c.req.json());
     if (!body.success) return c.json({ error: body.error.message }, 400);
     try {

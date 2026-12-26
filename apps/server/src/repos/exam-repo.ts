@@ -315,6 +315,10 @@ export class ExamRepo {
       .prepare('SELECT * FROM exam_runs WHERE owner_id = ? AND id = ?')
       .get(ownerId, runId) as ExamRunRow | undefined;
     if (!row) throw new Error('测试卷不存在');
+    if (row.status !== 'SUBMITTED') throw new Error('测试卷尚未交卷，无法自评');
+
+    const examIds = new Set<number>(JSON.parse(row.question_ids_json || '[]') as number[]);
+    if (!examIds.has(input.questionId)) throw new Error('该题目不属于本试卷');
 
     const question = this.questionRepo.getById(ownerId, input.questionId);
     if (!question) throw new Error('题目不存在');

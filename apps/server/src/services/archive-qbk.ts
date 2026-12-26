@@ -10,6 +10,15 @@ import type { AppDb } from '../db/database.js';
 import { BankRepo } from '../repos/bank-repo.js';
 import { QuestionRepo } from '../repos/question-repo.js';
 import { sanitizeImageFilename } from '../routes/images.js';
+import {
+  extractInlineImagesFromQuestionFields,
+  loadZipChecked,
+  MAX_DOC_UNCOMPRESSED_BYTES,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_ENTRY_BYTES,
+  readZipEntryBuffer,
+  readZipEntryString,
+} from '../utils/validation.js';
 
 export function isZipBuffer(bytes: Buffer): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
@@ -157,10 +166,16 @@ export async function parseBankArchive(
   let rawJsonText = '';
 
   if (isZipBuffer(bytes) || filename.toLowerCase().endsWith('.qbk')) {
-    const zip = await JSZip.loadAsync(bytes);
+    const limits = {
+      maxEntries: MAX_ZIP_ENTRIES,
+      maxEntryBytes: MAX_ZIP_ENTRY_BYTES,
+      maxTotalBytes: MAX_DOC_UNCOMPRESSED_BYTES,
+    };
+    const state = { totalBytes: 0 };
+    const zip = await loadZipChecked(bytes, limits);
     const bankEntry = zip.file('bank.json');
     if (!bankEntry) throw new Error('无效的 .qbk 文件：缺少 bank.json');
-    rawJsonText = await bankEntry.async('string');
+    rawJsonText = await readZipEntryString(bankEntry, state, limits);
 
     for (const [entryPath, entry] of Object.entries(zip.files)) {
       if (entry.dir) continue;
@@ -169,7 +184,7 @@ export async function parseBankArchive(
       // Reject traversal or nested directories strictly
       const safeName = sanitizeImageFilename(rel);
       if (!safeName) continue;
-      const buf = await entry.async('nodebuffer');
+      const buf = await readZipEntryBuffer(entry, state, limits);
       images.set(safeName, buf);
     }
   } else {
@@ -199,13 +214,14 @@ export async function parseBankArchive(
     bank.name = fallbackName;
   }
 
-  // Sanitize image references on every question against traversal & missing images
-  bank.questions = bank.questions.map((q) => ({
-    ...q,
-    images: (q.images ?? [])
-      .map((img) => sanitizeImageFilename(img))
-      .filter((safe): safe is string => Boolean(safe && (images.size === 0 || images.has(safe)))),
-  }));
+  // Extract inline [[IMG:...]] tokens into images[] and sanitize references
+  bank.questions = bank.questions.map((q) => {
+    const extracted = extractInlineImagesFromQuestionFields(q);
+    return {
+      ...extracted,
+      images: extracted.images.filter((safe) => images.size === 0 || images.has(safe)),
+    };
+  });
 
   return { bank, images };
 }

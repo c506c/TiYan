@@ -4,6 +4,7 @@ import { GenerateScopeSchema, ReasoningEffortSchema } from '@tiyan/shared';
 import { z } from 'zod';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { GenerateWorker } from '../services/generate-worker.js';
+import { parsePositiveIntParam } from '../utils/validation.js';
 
 const startGenerateSchema = z.object({
   scope: GenerateScopeSchema.default('MISSING'),
@@ -26,13 +27,15 @@ export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
   const app = new Hono<{ Variables: AppVariables }>();
 
   app.get('/:bankId', (c) => {
-    const bankId = Number(c.req.param('bankId'));
+    const bankId = parsePositiveIntParam(c.req.param('bankId'));
+    if (!bankId) return c.json({ error: '无效的题库 ID' }, 400);
     return c.json(deps.worker.getJob(c.get('ownerId'), bankId));
   });
 
   app.post('/:bankId/preview', async (c) => {
     const ownerId = c.get('ownerId');
-    const bankId = Number(c.req.param('bankId'));
+    const bankId = parsePositiveIntParam(c.req.param('bankId'));
+    if (!bankId) return c.json({ error: '无效的题库 ID' }, 400);
     const body = previewGenerateSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
     try {
@@ -44,7 +47,8 @@ export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
 
   app.post('/:bankId/start', async (c) => {
     const ownerId = c.get('ownerId');
-    const bankId = Number(c.req.param('bankId'));
+    const bankId = parsePositiveIntParam(c.req.param('bankId'));
+    if (!bankId) return c.json({ error: '无效的题库 ID' }, 400);
     const body = startGenerateSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: body.error.message }, 400);
 
@@ -62,18 +66,23 @@ export function createGenerateRoutes(deps: { worker: GenerateWorker }) {
   });
 
   app.post('/:bankId/pause', (c) => {
-    const bankId = Number(c.req.param('bankId'));
+    const bankId = parsePositiveIntParam(c.req.param('bankId'));
+    if (!bankId) return c.json({ error: '无效的题库 ID' }, 400);
     deps.worker.pause(c.get('ownerId'), bankId);
     return c.json({ ok: true });
   });
 
   app.get('/:bankId/events', (c) => {
     const ownerId = c.get('ownerId');
-    const bankId = Number(c.req.param('bankId'));
+    const bankId = parsePositiveIntParam(c.req.param('bankId'));
+    if (!bankId) return c.json({ error: '无效的题库 ID' }, 400);
     return streamSSE(c, async (stream) => {
       const cur = deps.worker.getJob(ownerId, bankId);
       if (cur) {
         await stream.writeSSE({ event: 'progress', data: JSON.stringify(cur) });
+        if (['COMPLETED', 'FAILED', 'PAUSED'].includes(cur.stage)) {
+          return;
+        }
       }
       await new Promise<void>((resolve) => {
         const unsub = deps.worker.subscribe(ownerId, bankId, async (evt) => {

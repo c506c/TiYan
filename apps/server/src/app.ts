@@ -31,6 +31,7 @@ import { ImportWorker, type RunImportOptions } from './services/import-worker.js
 import { extractJsonFromText, isRetryableError, LlmClient } from './services/llm-client.js';
 import { getEffectivePrompt } from './services/prompts.js';
 import { ThreeMinistriesService } from './services/three-ministries.js';
+import { parsePositiveIntParam, PayloadLimitError } from './utils/validation.js';
 import type { ParsedQuestion } from '@tiyan/shared';
 
 export interface AppDeps {
@@ -54,6 +55,17 @@ const STATIC_MIME: Record<string, string> = {
 
 export function createApp(deps: AppDeps) {
   const app = new Hono<{ Variables: AppVariables }>();
+
+  app.onError((err, c) => {
+    if (err instanceof PayloadLimitError) {
+      return c.json({ error: err.message }, 413);
+    }
+    if (err instanceof SyntaxError) {
+      return c.json({ error: '无效的 JSON 请求体' }, 400);
+    }
+    console.error('[TiYan] Unhandled request error:', err);
+    return c.json({ error: '服务器内部错误' }, 500);
+  });
 
   // 本地服务边界：Host / Origin / Content-Type 校验，必须挂在所有路由之前。
   app.use('*', createLocalGuard(deps.config));
@@ -175,7 +187,8 @@ export function createApp(deps: AppDeps) {
   app.get('/api/health', (c) => c.json({ ok: true, name: 'TiYan' }));
 
   app.get('/api/banks/:id/export', async (c) => {
-    const id = Number(c.req.param('id'));
+    const id = parsePositiveIntParam(c.req.param('id'));
+    if (!id) return c.json({ error: '无效的题库 ID' }, 400);
     const includeAiGenerated = c.req.query('includeAiGenerated') !== 'false';
     try {
       const exported = await exportBankArchive(
@@ -193,7 +206,11 @@ export function createApp(deps: AppDeps) {
         },
       });
     } catch (err) {
-      return c.json({ error: (err as Error).message }, 404);
+      const msg = (err as Error).message;
+      if (msg.includes('题库不存在')) {
+        return c.json({ error: msg }, 404);
+      }
+      throw err;
     }
   });
 
@@ -240,11 +257,22 @@ export function createApp(deps: AppDeps) {
     if (c.req.path.startsWith('/api/')) {
       return c.json({ error: 'Not Found' }, 404);
     }
+    if (c.req.path.includes('\0')) {
+      return c.text('Bad Request', 400);
+    }
     const distDir = path.resolve(deps.config.webDistDir);
     if (!fs.existsSync(distDir)) {
       return c.text('TiYan API server running. Build apps/web or run Vite dev server.', 200);
     }
-    const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
+    let reqPath: string;
+    try {
+      reqPath = decodeURIComponent(c.req.path === '/' ? '/index.html' : c.req.path);
+    } catch {
+      return c.text('Bad Request', 400);
+    }
+    if (reqPath.includes('\0')) {
+      return c.text('Bad Request', 400);
+    }
     const candidate = path.resolve(distDir, '.' + reqPath);
     let target = path.join(distDir, 'index.html');
     if (

@@ -2,8 +2,59 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
+import { z } from 'zod';
 import type { AppDb } from '../db/database.js';
+import { QuestionRepo } from '../repos/question-repo.js';
 import { sanitizeImageFilename } from '../routes/images.js';
+import {
+  collectAllReferencedImages,
+  loadZipChecked,
+  MAX_BACKUP_UNCOMPRESSED_BYTES,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_ENTRY_BYTES,
+  readZipEntryBuffer,
+  readZipEntryString,
+} from '../utils/validation.js';
+
+const recordArraySchema = z.array(z.record(z.unknown()));
+
+const BackupManifestSchema = z.object({
+  app: z.string().min(1),
+  formatVersion: z.number().int().positive(),
+  exportedAt: z.number(),
+  dataSha256: z.string().regex(/^[0-9a-f]{64}$/i),
+  bankCount: z.number().int().nonnegative(),
+  questionCount: z.number().int().nonnegative(),
+  imageCount: z.number().int().nonnegative(),
+});
+
+const BackupBankRowSchema = z
+  .object({
+    id: z.union([z.number(), z.string()]),
+    name: z.string().min(1),
+  })
+  .passthrough();
+
+const BackupQuestionRowSchema = z
+  .object({
+    id: z.union([z.number(), z.string()]),
+    bank_id: z.union([z.number(), z.string()]),
+  })
+  .passthrough();
+
+const BackupPayloadSchema = z.object({
+  version: z.literal(1),
+  exportedAt: z.number(),
+  banks: z.array(BackupBankRowSchema),
+  questions: z.array(BackupQuestionRowSchema),
+  study_progress: recordArraySchema.default([]),
+  exam_runs: recordArraySchema.default([]),
+  attempt_records: recordArraySchema.default([]),
+  wrong_records: recordArraySchema.default([]),
+  favorites: recordArraySchema.default([]),
+  kill_records: recordArraySchema.default([]),
+  study_daily_durations: recordArraySchema.default([]),
+});
 
 interface BackupPayload {
   version: number;
@@ -54,19 +105,8 @@ export class BackupService {
     const zip = new JSZip();
     zip.file('data.json', dataJson);
 
-    // Collect referenced images safely
-    const referencedImages = new Set<string>();
-    for (const q of payload.questions) {
-      try {
-        const imgs = JSON.parse(String(q.images_json || '[]')) as string[];
-        for (const img of imgs) {
-          const safe = sanitizeImageFilename(img);
-          if (safe) referencedImages.add(safe);
-        }
-      } catch {
-        // ignore
-      }
-    }
+    // Collect referenced images safely (including inline [[IMG:...]] tokens)
+    const referencedImages = collectAllReferencedImages(db, ownerId);
 
     let imageCount = 0;
     for (const img of referencedImages) {
@@ -97,34 +137,75 @@ export class BackupService {
     imagesDir: string,
     zipBytes: Buffer,
   ): Promise<{ banks: number; questions: number; images: number }> {
-    const zip = await JSZip.loadAsync(zipBytes);
+    const limits = {
+      maxEntries: MAX_ZIP_ENTRIES,
+      maxEntryBytes: MAX_ZIP_ENTRY_BYTES,
+      maxTotalBytes: MAX_BACKUP_UNCOMPRESSED_BYTES,
+    };
+    const readState = { totalBytes: 0 };
+    const zip = await loadZipChecked(zipBytes, limits);
     const manifestFile = zip.file('manifest.json');
     const dataFile = zip.file('data.json');
     if (!manifestFile || !dataFile) {
       throw new Error('备份包无效：缺少 manifest.json 或 data.json');
     }
 
-    const manifest = JSON.parse(await manifestFile.async('string')) as BackupManifest;
-    const dataJson = await dataFile.async('string');
+    const manifestRaw = JSON.parse(await readZipEntryString(manifestFile, readState, limits));
+    const manifestParsed = BackupManifestSchema.safeParse(manifestRaw);
+    if (!manifestParsed.success) {
+      throw new Error('备份包清单 manifest.json 格式无效，已终止恢复');
+    }
+    const manifest = manifestParsed.data;
+    const dataJson = await readZipEntryString(dataFile, readState, limits);
     const actualSha = crypto.createHash('sha256').update(dataJson, 'utf-8').digest('hex');
-    if (manifest.dataSha256 !== actualSha) {
+    if (manifest.dataSha256.toLowerCase() !== actualSha) {
       throw new Error('备份包校验失败（SHA-256 不匹配），已终止恢复，原数据不受影响');
     }
 
-    const payload = JSON.parse(dataJson) as BackupPayload;
+    const payloadRaw = JSON.parse(dataJson);
+    const payloadParsed = BackupPayloadSchema.safeParse(payloadRaw);
+    if (!payloadParsed.success) {
+      throw new Error('备份包数据 data.json 结构校验失败，已终止恢复，原数据不受影响');
+    }
+    const payload = payloadParsed.data;
 
-    // Extract images to memory first (validating filenames strictly)
+    // Extract images to memory first (validating filenames and decompression limits strictly)
     const imagesToWrite = new Map<string, Buffer>();
     for (const [entryPath, entry] of Object.entries(zip.files)) {
       if (entry.dir || !entryPath.startsWith('images/')) continue;
       const safe = sanitizeImageFilename(entryPath.slice('images/'.length));
       if (!safe) continue;
-      imagesToWrite.set(safe, await entry.async('nodebuffer'));
+      imagesToWrite.set(safe, await readZipEntryBuffer(entry, readState, limits));
+    }
+
+    // Stage images to temp files before mutating DB so disk failures never wipe existing data
+    const stagedWrites: Array<{ tmpPath: string; finalPath: string }> = [];
+    if (imagesToWrite.size > 0) {
+      fs.mkdirSync(imagesDir, { recursive: true });
+      const stageTag = crypto.randomBytes(4).toString('hex');
+      try {
+        for (const [name, buf] of imagesToWrite) {
+          const finalPath = path.join(imagesDir, name);
+          const tmpPath = path.join(imagesDir, `.restore_${stageTag}_${name}.tmp`);
+          fs.writeFileSync(tmpPath, buf);
+          stagedWrites.push({ tmpPath, finalPath });
+        }
+      } catch (err) {
+        for (const item of stagedWrites) {
+          try {
+            fs.rmSync(item.tmpPath, { force: true });
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+        throw err;
+      }
     }
 
     // Transactional atomic wipe-and-replace ONLY for learning tables of current `ownerId`.
     // Local `llm_providers`, `app_settings`, and `ai_usage_records` stay completely untouched!
-    db.transaction(() => {
+    try {
+      db.transaction(() => {
       db.prepare('DELETE FROM attempt_records WHERE owner_id = ?').run(ownerId);
       db.prepare('DELETE FROM wrong_records WHERE owner_id = ?').run(ownerId);
       db.prepare('DELETE FROM favorites WHERE owner_id = ?').run(ownerId);
@@ -397,21 +478,33 @@ export class BackupService {
       const insDur = db.prepare(
         'INSERT INTO study_daily_durations (owner_id, day_key, duration_ms, updated_at) VALUES (?, ?, ?, ?)',
       );
-      for (const d of payload.study_daily_durations ?? []) {
-        insDur.run(
-          ownerId,
-          String(d.day_key),
-          Number(d.duration_ms ?? 0),
-          Number(d.updated_at ?? Date.now()),
-        );
+        for (const d of payload.study_daily_durations ?? []) {
+          insDur.run(
+            ownerId,
+            String(d.day_key),
+            Number(d.duration_ms ?? 0),
+            Number(d.updated_at ?? Date.now()),
+          );
+        }
+      });
+    } catch (err) {
+      for (const item of stagedWrites) {
+        try {
+          fs.rmSync(item.tmpPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
       }
-    });
-
-    // Write restored images into imagesDir
-    fs.mkdirSync(imagesDir, { recursive: true });
-    for (const [name, buf] of imagesToWrite) {
-      fs.writeFileSync(path.join(imagesDir, name), buf);
+      throw err;
     }
+
+    // Commit staged images into place after DB transaction succeeds
+    for (const item of stagedWrites) {
+      fs.renameSync(item.tmpPath, item.finalPath);
+    }
+
+    // Clean up orphaned images left behind by replaced banks (respecting grace period)
+    new QuestionRepo(db).gcUnreferencedImages(imagesDir);
 
     return {
       banks: payload.banks.length,

@@ -382,98 +382,97 @@ export class GenerateWorker {
     this.pausedKeys.delete(k);
     this.runningKeys.add(k);
 
-    const chapters = input.chapters ?? [];
-    const rawConc = Number(input.concurrency ?? 3);
-    const concurrency = Math.max(1, Math.min(6, Number.isFinite(rawConc) ? Math.floor(rawConc) : 3));
-    const isMinimal = input.scope === 'MINIMAL';
-    const reasoningEffort: ReasoningEffort = isMinimal ? 'off' : input.reasoningEffort ?? 'low';
-    const useThreeMinistries = isMinimal ? false : Boolean(input.useThreeMinistries);
-    const retryIds =
-      Array.isArray(input.questionIds) && input.questionIds.length > 0
-        ? [...new Set(input.questionIds.map((n) => Number(n)).filter((n) => Number.isFinite(n)))]
-        : null;
-
-    // Check if we are resuming a PAUSED job with matching scope + chapters (never for targeted retry)
-    const prevRow = this.db
-      .prepare('SELECT * FROM generate_jobs WHERE owner_id = ? AND bank_id = ?')
-      .get(ownerId, input.bankId) as Record<string, unknown> | undefined;
-    const prevChapters = prevRow
-      ? (JSON.parse(String(prevRow.chapters_json || '[]')) as string[])
-      : [];
-    const sameChapters =
-      [...prevChapters].sort().join('\u0000') === [...chapters].sort().join('\u0000');
-    const isResumePaused =
-      !retryIds &&
-      Boolean(prevRow) &&
-      String(prevRow!.stage) === 'PAUSED' &&
-      String(prevRow!.scope) === input.scope &&
-      sameChapters;
-
-    const completedIds = new Set<number>();
-    const failedIds = new Set<number>();
-    if (isResumePaused && prevRow) {
-      for (const id of parseIdList(prevRow.completed_ids_json)) completedIds.add(id);
-      for (const id of parseIdList(prevRow.failed_ids_json)) failedIds.add(id);
-    }
-
-    let targets: QuestionDto[];
-    if (retryIds) {
-      const wanted = new Set(retryIds);
-      targets = this.questionRepo
-        .listByBank(ownerId, input.bankId)
-        .filter((q) => wanted.has(q.id));
-    } else {
-      const allTargets = this.selectTargetQuestions(ownerId, input.bankId, input.scope, chapters);
-      targets = isResumePaused
-        ? allTargets.filter((q) => !completedIds.has(q.id))
-        : allTargets;
-    }
-
-    const priorDone = isResumePaused ? Number(prevRow!.done ?? completedIds.size) : 0;
-    const priorOk = isResumePaused ? Number(prevRow!.ok ?? completedIds.size) : 0;
-    const priorConflictCount = isResumePaused ? Number(prevRow!.conflict_count ?? 0) : 0;
-    const priorTotal = isResumePaused
-      ? Math.max(Number(prevRow!.total ?? 0), priorDone + targets.length)
-      : targets.length;
-
-    const state: GenerateJobDto = {
-      bankId: input.bankId,
-      stage: targets.length === 0 ? 'COMPLETED' : 'RUNNING',
-      scope: input.scope,
-      chapters,
-      concurrency,
-      reasoningEffort,
-      useThreeMinistries,
-      total: priorTotal,
-      done: priorDone,
-      ok: priorOk,
-      fail: failedIds.size,
-      conflictCount: priorConflictCount,
-      cacheHitTokens: isResumePaused ? Number(prevRow!.cache_hit_tokens ?? 0) : 0,
-      cacheMissTokens: isResumePaused ? Number(prevRow!.cache_miss_tokens ?? 0) : 0,
-      outputTokens: isResumePaused ? Number(prevRow!.output_tokens ?? 0) : 0,
-      message:
-        targets.length === 0
-          ? retryIds
-            ? '失败清单中的题目已不存在，无需重跑'
-            : '所选范围内所有题目均已完成，无需重复生成'
-          : retryIds
-            ? `重跑失败题：共 ${targets.length} 题（只处理失败清单，已成功题目不会重复计费）`
-            : isResumePaused
-              ? `从断点继续批量生成，剩余 ${targets.length} 题（已完成 ${priorDone} 题）`
-              : `开始批量生成，共 ${targets.length} 题（每批 ${BATCH_SIZE} 题）`,
-      errorMessage: null,
-      updatedAt: Date.now(),
-      failedIds: [...failedIds],
-    };
-
-    this.upsertJob(ownerId, state, [...completedIds], [...failedIds]);
-    if (targets.length === 0) {
-      this.runningKeys.delete(k);
-      return state;
-    }
-
     try {
+      const chapters = input.chapters ?? [];
+      const rawConc = Number(input.concurrency ?? 3);
+      const concurrency = Math.max(1, Math.min(6, Number.isFinite(rawConc) ? Math.floor(rawConc) : 3));
+      const isMinimal = input.scope === 'MINIMAL';
+      const reasoningEffort: ReasoningEffort = isMinimal ? 'off' : input.reasoningEffort ?? 'low';
+      const useThreeMinistries = isMinimal ? false : Boolean(input.useThreeMinistries);
+      const retryIds =
+        Array.isArray(input.questionIds) && input.questionIds.length > 0
+          ? [...new Set(input.questionIds.map((n) => Number(n)).filter((n) => Number.isFinite(n)))]
+          : null;
+
+      // Check if we are resuming a PAUSED job with matching scope + chapters (never for targeted retry)
+      const prevRow = this.db
+        .prepare('SELECT * FROM generate_jobs WHERE owner_id = ? AND bank_id = ?')
+        .get(ownerId, input.bankId) as Record<string, unknown> | undefined;
+      const prevChapters = prevRow
+        ? (JSON.parse(String(prevRow.chapters_json || '[]')) as string[])
+        : [];
+      const sameChapters =
+        [...prevChapters].sort().join('\u0000') === [...chapters].sort().join('\u0000');
+      const isResumePaused =
+        !retryIds &&
+        Boolean(prevRow) &&
+        String(prevRow!.stage) === 'PAUSED' &&
+        String(prevRow!.scope) === input.scope &&
+        sameChapters;
+
+      const completedIds = new Set<number>();
+      const failedIds = new Set<number>();
+      if (isResumePaused && prevRow) {
+        for (const id of parseIdList(prevRow.completed_ids_json)) completedIds.add(id);
+        for (const id of parseIdList(prevRow.failed_ids_json)) failedIds.add(id);
+      }
+
+      let targets: QuestionDto[];
+      if (retryIds) {
+        const wanted = new Set(retryIds);
+        targets = this.questionRepo
+          .listByBank(ownerId, input.bankId)
+          .filter((q) => wanted.has(q.id));
+      } else {
+        const allTargets = this.selectTargetQuestions(ownerId, input.bankId, input.scope, chapters);
+        targets = isResumePaused
+          ? allTargets.filter((q) => !completedIds.has(q.id))
+          : allTargets;
+      }
+
+      const priorDone = isResumePaused ? Number(prevRow!.done ?? completedIds.size) : 0;
+      const priorOk = isResumePaused ? Number(prevRow!.ok ?? completedIds.size) : 0;
+      const priorConflictCount = isResumePaused ? Number(prevRow!.conflict_count ?? 0) : 0;
+      const priorTotal = isResumePaused
+        ? Math.max(Number(prevRow!.total ?? 0), priorDone + targets.length)
+        : targets.length;
+
+      const state: GenerateJobDto = {
+        bankId: input.bankId,
+        stage: targets.length === 0 ? 'COMPLETED' : 'RUNNING',
+        scope: input.scope,
+        chapters,
+        concurrency,
+        reasoningEffort,
+        useThreeMinistries,
+        total: priorTotal,
+        done: priorDone,
+        ok: priorOk,
+        fail: failedIds.size,
+        conflictCount: priorConflictCount,
+        cacheHitTokens: isResumePaused ? Number(prevRow!.cache_hit_tokens ?? 0) : 0,
+        cacheMissTokens: isResumePaused ? Number(prevRow!.cache_miss_tokens ?? 0) : 0,
+        outputTokens: isResumePaused ? Number(prevRow!.output_tokens ?? 0) : 0,
+        message:
+          targets.length === 0
+            ? retryIds
+              ? '失败清单中的题目已不存在，无需重跑'
+              : '所选范围内所有题目均已完成，无需重复生成'
+            : retryIds
+              ? `重跑失败题：共 ${targets.length} 题（只处理失败清单，已成功题目不会重复计费）`
+              : isResumePaused
+                ? `从断点继续批量生成，剩余 ${targets.length} 题（已完成 ${priorDone} 题）`
+                : `开始批量生成，共 ${targets.length} 题（每批 ${BATCH_SIZE} 题）`,
+        errorMessage: null,
+        updatedAt: Date.now(),
+        failedIds: [...failedIds],
+      };
+
+      this.upsertJob(ownerId, state, [...completedIds], [...failedIds]);
+      if (targets.length === 0) {
+        return state;
+      }
+
       const batches: QuestionDto[][] = [];
       for (let i = 0; i < targets.length; i += BATCH_SIZE) {
         batches.push(targets.slice(i, i + BATCH_SIZE));

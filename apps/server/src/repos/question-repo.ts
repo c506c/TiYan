@@ -10,6 +10,11 @@ import type {
   ShuaQuestionJson,
 } from '@tiyan/shared';
 import type { AppDb } from '../db/database.js';
+import {
+  collectAllReferencedImages,
+  collectQuestionImages,
+  IMAGE_GC_GRACE_MS,
+} from '../utils/validation.js';
 
 interface QuestionRow {
   id: number;
@@ -306,11 +311,12 @@ export class QuestionRepo {
   deleteQuestion(ownerId: string, questionId: number, imagesDir: string): boolean {
     const q = this.getById(ownerId, questionId);
     if (!q) return false;
+    const immediateCandidates = collectQuestionImages(q);
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM questions WHERE owner_id = ? AND id = ?').run(ownerId, questionId);
       this.syncBankCount(ownerId, q.bankId);
     });
-    this.gcUnreferencedImages(imagesDir);
+    this.gcUnreferencedImages(imagesDir, IMAGE_GC_GRACE_MS, immediateCandidates);
     return true;
   }
 
@@ -409,26 +415,27 @@ export class QuestionRepo {
     });
   }
 
-  gcUnreferencedImages(imagesDir: string): number {
+  gcUnreferencedImages(
+    imagesDir: string,
+    graceMs = IMAGE_GC_GRACE_MS,
+    immediateCandidates?: Set<string>,
+  ): number {
     if (!fs.existsSync(imagesDir)) return 0;
-    const rows = this.db
-      .prepare("SELECT images_json FROM questions WHERE images_json != '[]'")
-      .all() as { images_json: string }[];
-    const referenced = new Set<string>();
-    for (const r of rows) {
-      for (const img of safeJsonParse<string[]>(r.images_json, [])) {
-        referenced.add(img);
-      }
-    }
+    const referenced = collectAllReferencedImages(this.db);
+    const cutoff = Date.now() - Math.max(0, graceMs);
     let deleted = 0;
     for (const file of fs.readdirSync(imagesDir)) {
-      if (!referenced.has(file)) {
-        try {
-          fs.unlinkSync(path.join(imagesDir, file));
-          deleted++;
-        } catch {
-          // ignore
-        }
+      if (referenced.has(file)) continue;
+      const fullPath = path.join(imagesDir, file);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        const allowImmediate = Boolean(immediateCandidates?.has(file));
+        if (!allowImmediate && graceMs > 0 && stat.mtimeMs > cutoff) continue;
+        fs.unlinkSync(fullPath);
+        deleted++;
+      } catch {
+        // ignore
       }
     }
     return deleted;

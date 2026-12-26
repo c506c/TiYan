@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
+import { ShuaQuestionJsonSchema } from '@tiyan/shared';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { AppVariables } from '../middleware/auth-context.js';
@@ -12,6 +13,21 @@ import { parseBankArchive } from '../services/archive-qbk.js';
 import { extractDocx, extractTextPdf } from '../services/document-extract.js';
 import type { ImportWorker, RunImportOptions } from '../services/import-worker.js';
 import { sanitizeImageFilename } from './images.js';
+import {
+  assertFileSizeLimit,
+  extractInlineImagesFromQuestionFields,
+  isValidImageBytes,
+  MAX_DOCUMENT_BYTES,
+  MAX_IMAGE_BYTES,
+  parsePositiveIntParam,
+  PayloadLimitError,
+} from '../utils/validation.js';
+
+const commitImportSchema = z.object({
+  bankName: z.string().min(1).optional(),
+  targetBankId: z.number().int().positive().nullable().optional(),
+  questions: z.array(ShuaQuestionJsonSchema.partial()).optional(),
+});
 
 export const EXTERNAL_FORMAT_PROMPT = `请把下面提供的题库原文整理成标准 JSON（兼容题砚 TiYan & 刷了个题 ShuaBankFile v3），严格输出合法 JSON（不要附加解释）：
 {
@@ -70,12 +86,13 @@ export function createImportRoutes(deps: {
     const targetBankIdRaw = form['targetBankId'];
     let targetBankId: number | null = null;
     if (targetBankIdRaw !== undefined && String(targetBankIdRaw).trim() !== '') {
-      const parsedId = Number(targetBankIdRaw);
-      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      const parsedId = parsePositiveIntParam(String(targetBankIdRaw).trim());
+      if (!parsedId) {
         return c.json({ error: '无效的目标题库 ID' }, 400);
       }
       targetBankId = parsedId;
     }
+    assertFileSizeLimit(file, MAX_DOCUMENT_BYTES, '题库包');
     const bytes = Buffer.from(await file.arrayBuffer());
 
     try {
@@ -107,16 +124,18 @@ export function createImportRoutes(deps: {
         });
       };
 
-      const rewrittenQuestions = bank.questions.map((q) => ({
-        ...q,
-        stem: rewriteTokens(q.stem) ?? q.stem,
-        sharedStem: rewriteTokens(q.sharedStem),
-        analysis: rewriteTokens(q.analysis),
-        images: (q.images ?? []).map((img) => {
-          const safe = sanitizeImageFilename(img);
-          return (safe && renameMap.get(safe)) || img;
+      const rewrittenQuestions = bank.questions.map((q) =>
+        extractInlineImagesFromQuestionFields({
+          ...q,
+          stem: rewriteTokens(q.stem) ?? q.stem,
+          sharedStem: rewriteTokens(q.sharedStem),
+          analysis: rewriteTokens(q.analysis),
+          images: (q.images ?? []).map((img) => {
+            const safe = sanitizeImageFilename(img);
+            return (safe && renameMap.get(safe)) || img;
+          }),
         }),
-      }));
+      );
 
       let finalBankId: number;
       if (targetBankId !== null) {
@@ -140,6 +159,9 @@ export function createImportRoutes(deps: {
       }
       return c.json({ bankId: finalBankId, addedCount: rewrittenQuestions.length }, 201);
     } catch (err) {
+      if (err instanceof PayloadLimitError) {
+        return c.json({ error: err.message }, 413);
+      }
       return c.json({ error: `解析题库包失败：${(err as Error).message}` }, 400);
     }
   });
@@ -155,8 +177,20 @@ export function createImportRoutes(deps: {
       '新建题库';
     const sourceMode = form['sourceMode'] === 'OFFLINE' ? 'OFFLINE' : 'AI';
     const extractImages = form['extractImages'] === 'true' || form['extractImages'] === '1';
-    const targetBankId = form['targetBankId'] ? Number(form['targetBankId']) : null;
+    const targetBankIdRaw = form['targetBankId'];
+    let targetBankId: number | null = null;
+    if (targetBankIdRaw !== undefined && String(targetBankIdRaw).trim() !== '') {
+      const parsedId = parsePositiveIntParam(String(targetBankIdRaw).trim());
+      if (!parsedId) return c.json({ error: '无效的目标题库 ID' }, 400);
+      targetBankId = parsedId;
+    }
     const ext = path.extname(file.name).toLowerCase();
+    const isImageExt = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+    assertFileSizeLimit(
+      file,
+      isImageExt ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES,
+      isImageExt ? '图片' : '文档',
+    );
     const bytes = Buffer.from(await file.arrayBuffer());
     const ownerId = c.get('ownerId');
 
@@ -188,7 +222,10 @@ export function createImportRoutes(deps: {
         return c.json({ job, pageCount: extracted.pageCount, scannedPages: extracted.scannedPages }, 201);
       }
 
-      if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+      if (isImageExt) {
+        if (!isValidImageBytes(bytes, ext)) {
+          return c.json({ error: '图片文件内容无效或与扩展名不匹配' }, 400);
+        }
         const job = deps.worker.createScannedJob(ownerId, {
           bankName,
           sourceName: file.name,
@@ -210,19 +247,32 @@ export function createImportRoutes(deps: {
       });
       return c.json({ job, scannedPages: [] }, 201);
     } catch (err) {
+      if (err instanceof PayloadLimitError) {
+        return c.json({ error: err.message }, 413);
+      }
       return c.json({ error: `文件摄取失败：${(err as Error).message}` }, 400);
     }
   });
 
   app.post('/:id/pages', async (c) => {
+    const ownerId = c.get('ownerId');
     const jobId = c.req.param('id');
+    if (!deps.worker.getJob(ownerId, jobId)) {
+      return c.json({ error: '导入任务不存在' }, 404);
+    }
     const form = await c.req.parseBody();
     const file = form['file'];
-    const pageNum = Number(form['page'] ?? 1);
+    const pageNum = parsePositiveIntParam(String(form['page'] ?? '1').trim());
+    if (!pageNum) return c.json({ error: '页码必须为正整数' }, 400);
     if (!(file instanceof File)) return c.json({ error: '缺少页面图片 file' }, 400);
+    assertFileSizeLimit(file, MAX_IMAGE_BYTES, '页面图片');
+    const origExt = path.extname(file.name || '').toLowerCase() || (file.type.includes('png') ? '.png' : '.jpg');
     const bytes = Buffer.from(await file.arrayBuffer());
+    if (!isValidImageBytes(bytes, origExt)) {
+      return c.json({ error: '页面图片内容无效' }, 400);
+    }
     const res = deps.worker.addScannedPage(
-      c.get('ownerId'),
+      ownerId,
       jobId,
       pageNum,
       bytes,
@@ -234,15 +284,24 @@ export function createImportRoutes(deps: {
   app.post('/:id/start', async (c) => {
     const ownerId = c.get('ownerId');
     const jobId = c.req.param('id');
+    const existing = deps.worker.getJob(ownerId, jobId);
+    if (!existing) return c.json({ error: '导入任务不存在' }, 404);
     const body = await c.req.json().catch(() => ({}));
-    const concurrency = Number(body.concurrency ?? 3);
+    const rawConc = Number(body.concurrency ?? 3);
+    if (!Number.isInteger(rawConc) || rawConc < 1 || rawConc > 6) {
+      return c.json({ error: '并发度必须为 1–6 的整数' }, 400);
+    }
     const runners = deps.getAiRunners ? await deps.getAiRunners(ownerId) : {};
 
     // Run asynchronously in background so HTTP responds immediately and browser can observe via SSE
-    void deps.worker.runJob(ownerId, jobId, {
-      ...runners,
-      concurrency,
-    });
+    void deps.worker
+      .runJob(ownerId, jobId, {
+        ...runners,
+        concurrency: rawConc,
+      })
+      .catch((err) => {
+        console.error('[TiYan] Import job failed unexpectedly:', err);
+      });
     return c.json({ ok: true, job: deps.worker.getJob(ownerId, jobId) });
   });
 
@@ -268,6 +327,9 @@ export function createImportRoutes(deps: {
     if (!current) return c.json({ error: '任务不存在' }, 404);
     return streamSSE(c, async (stream) => {
       await stream.writeSSE({ event: 'progress', data: JSON.stringify(current) });
+      if (['PREVIEW', 'COMPLETED', 'FAILED', 'PAUSED'].includes(current.stage)) {
+        return;
+      }
       await new Promise<void>((resolve) => {
         const unsub = deps.worker.subscribe(jobId, async (evt) => {
           await stream.writeSSE({ event: evt.type, data: JSON.stringify(evt.data) });
@@ -296,9 +358,11 @@ export function createImportRoutes(deps: {
   });
 
   app.post('/:id/commit', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const raw = await c.req.json().catch(() => ({}));
+    const body = commitImportSchema.safeParse(raw);
+    if (!body.success) return c.json({ error: body.error.message }, 400);
     try {
-      const res = deps.worker.commitJob(c.get('ownerId'), c.req.param('id'), body);
+      const res = deps.worker.commitJob(c.get('ownerId'), c.req.param('id'), body.data);
       return c.json(res, 201);
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400);

@@ -3,6 +3,11 @@ import type { AppConfig } from '../config.js';
 import type { AppDb } from '../db/database.js';
 import type { AppVariables } from '../middleware/auth-context.js';
 import type { BackupService } from '../services/backup-service.js';
+import {
+  assertFileSizeLimit,
+  MAX_BACKUP_ZIP_BYTES,
+  PayloadLimitError,
+} from '../utils/validation.js';
 
 export function createBackupRoutes(deps: {
   db: AppDb;
@@ -32,6 +37,7 @@ export function createBackupRoutes(deps: {
     const file = form['file'];
     if (!(file instanceof File)) return c.json({ error: '缺少备份文件 file' }, 400);
     try {
+      assertFileSizeLimit(file, MAX_BACKUP_ZIP_BYTES, '备份包');
       const bytes = Buffer.from(await file.arrayBuffer());
       const summary = await deps.backupService.restoreFullBackup(
         deps.db,
@@ -41,6 +47,9 @@ export function createBackupRoutes(deps: {
       );
       return c.json({ ok: true, summary });
     } catch (err) {
+      if (err instanceof PayloadLimitError) {
+        return c.json({ error: err.message }, 413);
+      }
       return c.json({ error: (err as Error).message }, 400);
     }
   });

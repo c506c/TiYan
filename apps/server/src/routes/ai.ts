@@ -9,6 +9,23 @@ import type { QuestionRepo } from '../repos/question-repo.js';
 import type { ChatMessage, LlmClient } from '../services/llm-client.js';
 import { getEffectivePrompt } from '../services/prompts.js';
 import { formatCompactQuestion, type ThreeMinistriesService } from '../services/three-ministries.js';
+import { parsePositiveIntParam } from '../utils/validation.js';
+
+const MAX_ASK_HISTORY_TURNS = 20;
+const MAX_ASK_HISTORY_CHARS = 24_000;
+
+function trimAskHistory(turns: ChatTurn[]): ChatTurn[] {
+  const recent = turns.slice(-MAX_ASK_HISTORY_TURNS);
+  const kept: ChatTurn[] = [];
+  let totalChars = 0;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const t = recent[i];
+    if (kept.length > 0 && totalChars + t.content.length > MAX_ASK_HISTORY_CHARS) break;
+    kept.unshift(t);
+    totalChars += t.content.length;
+  }
+  return kept;
+}
 
 export function createAiRoutes(deps: {
   db: AppDb;
@@ -26,12 +43,16 @@ export function createAiRoutes(deps: {
 
   app.post('/conflict/:questionId/resolve', async (c) => {
     const ownerId = c.get('ownerId');
-    const qid = Number(c.req.param('questionId'));
+    const qid = parsePositiveIntParam(c.req.param('questionId'));
+    if (!qid) return c.json({ error: '无效的题目 ID' }, 400);
     const body = z.object({ choice: z.enum(['original', 'ai']) }).safeParse(await c.req.json());
     if (!body.success) return c.json({ error: body.error.message }, 400);
 
     const q = deps.questionRepo.getById(ownerId, qid);
     if (!q) return c.json({ error: '题目不存在' }, 404);
+    if (!q.originalAnswer?.trim()) {
+      return c.json({ error: '当前题目不存在待复核的答案冲突' }, 409);
+    }
 
     const chosenAnswer =
       body.data.choice === 'ai'
@@ -54,7 +75,8 @@ export function createAiRoutes(deps: {
 
   app.post('/deep-solve/:questionId', async (c) => {
     const ownerId = c.get('ownerId');
-    const qid = Number(c.req.param('questionId'));
+    const qid = parsePositiveIntParam(c.req.param('questionId'));
+    if (!qid) return c.json({ error: '无效的题目 ID' }, 400);
     const rawBody = await c.req.json().catch(() => ({}));
     const parsed = z
       .object({
@@ -87,7 +109,8 @@ export function createAiRoutes(deps: {
 
   app.post('/ask/:questionId', async (c) => {
     const ownerId = c.get('ownerId');
-    const qid = Number(c.req.param('questionId'));
+    const qid = parsePositiveIntParam(c.req.param('questionId'));
+    if (!qid) return c.json({ error: '无效的题目 ID' }, 400);
     const body = z
       .object({
         message: z.string().min(1),
@@ -120,9 +143,10 @@ export function createAiRoutes(deps: {
       .filter(Boolean)
       .join('\n');
 
+    const historyForLlm = trimAskHistory(historyAfterUser);
     const messages: ChatMessage[] = [
       { role: 'system', content: `${getEffectivePrompt(deps.db, ownerId, 'ASK')}\n\n当前题目信息：\n${contextBlock}` },
-      ...historyAfterUser.map((t) => ({ role: t.role, content: t.content })),
+      ...historyForLlm.map((t) => ({ role: t.role, content: t.content })),
     ];
 
     return streamSSE(c, async (stream) => {
@@ -174,7 +198,8 @@ export function createAiRoutes(deps: {
 
   app.delete('/ask/:questionId', (c) => {
     const ownerId = c.get('ownerId');
-    const qid = Number(c.req.param('questionId'));
+    const qid = parsePositiveIntParam(c.req.param('questionId'));
+    if (!qid) return c.json({ error: '无效的题目 ID' }, 400);
     deps.questionRepo.updateAskChat(ownerId, qid, []);
     return c.json({ ok: true });
   });

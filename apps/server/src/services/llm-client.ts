@@ -54,6 +54,7 @@ export interface ChatRequestOptions {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+const DEFAULT_META_TIMEOUT_MS = 15_000;
 
 function requestSignal(opts: Pick<ChatRequestOptions, 'signal' | 'timeoutMs'>): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
@@ -199,30 +200,38 @@ function applyCustomRequestParams(
   }
 }
 
+interface ChatCompatFlags {
+  noJsonFormat?: boolean;
+  noStreamOptions?: boolean;
+  noTemperature?: boolean;
+  noReasoningEffort?: boolean;
+}
+
 function buildRequestBody(
   provider: LlmProviderRecord,
   opts: ChatRequestOptions,
   stream: boolean,
   forceNoJsonMode = false,
+  compat: ChatCompatFlags = {},
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: provider.model,
     messages: opts.messages,
     stream,
   };
-  if (stream) {
+  if (stream && !compat.noStreamOptions) {
     body.stream_options = { include_usage: true };
   }
   if (opts.maxTokens) {
     body.max_tokens = opts.maxTokens;
   }
-  if (provider.temperature !== null && provider.temperature !== undefined) {
+  if (provider.temperature !== null && provider.temperature !== undefined && !compat.noTemperature) {
     body.temperature = provider.temperature;
   }
-  if (opts.jsonMode && !forceNoJsonMode) {
+  if (opts.jsonMode && !forceNoJsonMode && !compat.noJsonFormat) {
     body.response_format = { type: 'json_object' };
   }
-  if (opts.reasoningEffort && opts.reasoningEffort !== 'off') {
+  if (opts.reasoningEffort && opts.reasoningEffort !== 'off' && !compat.noReasoningEffort) {
     body.reasoning_effort = opts.reasoningEffort;
   }
 
@@ -356,7 +365,7 @@ export class LlmClient {
   private async responsesStream(
     provider: LlmProviderRecord,
     opts: ChatRequestOptions,
-    onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => void,
+    onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => Promise<void> | void,
   ): Promise<ChatCompletionResult> {
     const endpoint = normalizeEndpoint(provider.baseUrl, 'responses');
     const compat: ResponsesCompatFlags = {};
@@ -414,8 +423,8 @@ export class LlmClient {
     if (contentType.includes('application/json')) {
       const data = (await res.json()) as Record<string, unknown>;
       const extracted = extractTextFromCompletedResponse(data);
-      if (extracted.reasoning) onDelta({ type: 'reasoning', text: extracted.reasoning });
-      if (extracted.content) onDelta({ type: 'content', text: extracted.content });
+      if (extracted.reasoning) await onDelta({ type: 'reasoning', text: extracted.reasoning });
+      if (extracted.content) await onDelta({ type: 'content', text: extracted.content });
       const status = String(data.status ?? 'completed');
       const incReason = (data.incomplete_details as { reason?: string } | undefined)?.reason;
       const truncated =
@@ -443,7 +452,7 @@ export class LlmClient {
     let usage: LlmUsage = { cacheHit: 0, cacheMiss: 0, output: 0 };
     let currentEventType = '';
 
-    const processLine = (rawLine: string) => {
+    const processLine = async (rawLine: string) => {
       const line = rawLine.trim();
       if (!line) {
         currentEventType = '';
@@ -467,7 +476,7 @@ export class LlmClient {
       const evType = String(parsed.type ?? currentEventType);
       if (evType === 'response.output_text.delta' && typeof parsed.delta === 'string') {
         content += parsed.delta;
-        onDelta({ type: 'content', text: parsed.delta });
+        await onDelta({ type: 'content', text: parsed.delta });
       } else if (
         (evType === 'response.reasoning_summary_text.delta' ||
           evType === 'response.reasoning_text.delta' ||
@@ -475,10 +484,10 @@ export class LlmClient {
         typeof parsed.delta === 'string'
       ) {
         reasoning += parsed.delta;
-        onDelta({ type: 'reasoning', text: parsed.delta });
+        await onDelta({ type: 'reasoning', text: parsed.delta });
       } else if (evType === 'response.output_text.done' && typeof parsed.text === 'string' && !content) {
         content = parsed.text;
-        onDelta({ type: 'content', text: parsed.text });
+        await onDelta({ type: 'content', text: parsed.text });
       } else if (
         evType === 'response.completed' ||
         evType === 'response.incomplete' ||
@@ -500,11 +509,11 @@ export class LlmClient {
           const fallback = extractTextFromCompletedResponse(resp);
           if (!reasoning && fallback.reasoning) {
             reasoning = fallback.reasoning;
-            onDelta({ type: 'reasoning', text: fallback.reasoning });
+            await onDelta({ type: 'reasoning', text: fallback.reasoning });
           }
           if (!content && fallback.content) {
             content = fallback.content;
-            onDelta({ type: 'content', text: fallback.content });
+            await onDelta({ type: 'content', text: fallback.content });
           }
         }
       } else if (evType === 'response.failed' || evType === 'error') {
@@ -521,10 +530,10 @@ export class LlmClient {
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-      for (const l of lines) processLine(l);
+      for (const l of lines) await processLine(l);
     }
     if (buffer.trim()) {
-      for (const l of buffer.split(/\r?\n/)) processLine(l);
+      for (const l of buffer.split(/\r?\n/)) await processLine(l);
     }
 
     return {
@@ -593,28 +602,53 @@ export class LlmClient {
   async chatStream(
     provider: LlmProviderRecord,
     opts: ChatRequestOptions,
-    onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => void,
+    onDelta: (delta: { type: 'reasoning' | 'content'; text: string }) => Promise<void> | void,
   ): Promise<ChatCompletionResult> {
     if (provider.wireApi === 'responses') {
       return this.responsesStream(provider, opts, onDelta);
     }
 
     const endpoint = normalizeEndpoint(provider.baseUrl, 'chat_completions');
-    const body = buildRequestBody(provider, opts, true, false);
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: requestSignal(opts),
-    });
+    const compat: ChatCompatFlags = {};
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 300)}`);
-    }
+    const executeRequest = async (depth: number): Promise<Response> => {
+      const body = buildRequestBody(provider, opts, true, false, compat);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${provider.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: requestSignal(opts),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (res.status === 400 && depth < 3) {
+          if (!compat.noStreamOptions && /stream_options|include_usage/i.test(errText)) {
+            compat.noStreamOptions = true;
+            return executeRequest(depth + 1);
+          }
+          if (opts.jsonMode && !compat.noJsonFormat && /response_format|json_object/i.test(errText)) {
+            compat.noJsonFormat = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noReasoningEffort && /reasoning_effort|reasoning/i.test(errText)) {
+            compat.noReasoningEffort = true;
+            return executeRequest(depth + 1);
+          }
+          if (!compat.noTemperature && /temperature/i.test(errText)) {
+            compat.noTemperature = true;
+            return executeRequest(depth + 1);
+          }
+        }
+        throw new Error(`HTTP ${res.status}: ${errText.slice(0, 300)}`);
+      }
+      return res;
+    };
+
+    const res = await executeRequest(0);
     if (!res.body) {
       throw new Error('上游未返回流式响应体');
     }
@@ -627,34 +661,36 @@ export class LlmClient {
     let finishReason: string | null = null;
     let usage: LlmUsage = { cacheHit: 0, cacheMiss: 0, output: 0 };
 
-    const processLine = (rawLine: string) => {
+    const processLine = async (rawLine: string) => {
       const line = rawLine.trim();
       if (!line.startsWith('data:')) return;
       const payload = line.slice(5).trim();
       if (!payload || payload === '[DONE]') return;
+      let parsed: {
+        choices?: Array<{
+          finish_reason?: string | null;
+          delta?: { content?: string | null; reasoning_content?: string | null };
+        }>;
+        usage?: Record<string, unknown>;
+      };
       try {
-        const parsed = JSON.parse(payload) as {
-          choices?: Array<{
-            finish_reason?: string | null;
-            delta?: { content?: string | null; reasoning_content?: string | null };
-          }>;
-          usage?: Record<string, unknown>;
-        };
-        if (parsed.usage) {
-          usage = parseUsage(parsed.usage);
-        }
-        const ch = parsed.choices?.[0];
-        if (ch?.finish_reason) finishReason = ch.finish_reason;
-        if (ch?.delta?.reasoning_content) {
-          reasoning += ch.delta.reasoning_content;
-          onDelta({ type: 'reasoning', text: ch.delta.reasoning_content });
-        }
-        if (ch?.delta?.content) {
-          content += ch.delta.content;
-          onDelta({ type: 'content', text: ch.delta.content });
-        }
+        parsed = JSON.parse(payload);
       } catch {
         // ignore partial/keepalive JSON lines
+        return;
+      }
+      if (parsed.usage) {
+        usage = parseUsage(parsed.usage);
+      }
+      const ch = parsed.choices?.[0];
+      if (ch?.finish_reason) finishReason = ch.finish_reason;
+      if (ch?.delta?.reasoning_content) {
+        reasoning += ch.delta.reasoning_content;
+        await onDelta({ type: 'reasoning', text: ch.delta.reasoning_content });
+      }
+      if (ch?.delta?.content) {
+        content += ch.delta.content;
+        await onDelta({ type: 'content', text: ch.delta.content });
       }
     };
 
@@ -664,10 +700,10 @@ export class LlmClient {
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-      for (const rawLine of lines) processLine(rawLine);
+      for (const rawLine of lines) await processLine(rawLine);
     }
     if (buffer.trim()) {
-      for (const rawLine of buffer.split(/\r?\n/)) processLine(rawLine);
+      for (const rawLine of buffer.split(/\r?\n/)) await processLine(rawLine);
     }
 
     return {
@@ -681,6 +717,7 @@ export class LlmClient {
 
   async listModels(
     provider: Pick<LlmProviderRecord, 'baseUrl' | 'apiKey'>,
+    opts: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<string[]> {
     const endpoint = normalizeModelsUrl(provider.baseUrl);
     const res = await fetch(endpoint, {
@@ -688,6 +725,10 @@ export class LlmClient {
       headers: {
         Authorization: `Bearer ${provider.apiKey}`,
       },
+      signal: requestSignal({
+        signal: opts.signal,
+        timeoutMs: opts.timeoutMs ?? DEFAULT_META_TIMEOUT_MS,
+      }),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -716,6 +757,7 @@ export class LlmClient {
 
   async queryDeepSeekBalance(
     provider: LlmProviderRecord,
+    opts: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<{ available: boolean; currency?: string; totalBalance?: string; message?: string }> {
     const root = normalizeApiRoot(provider.baseUrl);
     if (!/api\.deepseek\.com/i.test(root)) {
@@ -723,6 +765,10 @@ export class LlmClient {
     }
     const res = await fetch(`${root}/user/balance`, {
       headers: { Authorization: `Bearer ${provider.apiKey}` },
+      signal: requestSignal({
+        signal: opts.signal,
+        timeoutMs: opts.timeoutMs ?? DEFAULT_META_TIMEOUT_MS,
+      }),
     });
     if (!res.ok) {
       return { available: false, message: `查询失败 (HTTP ${res.status})` };
