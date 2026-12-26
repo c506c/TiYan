@@ -34,7 +34,7 @@
 
 ### 方式 A：Windows 便携版（推荐给非开发者）
 
-1. 到仓库 **Releases** 下载 `tiyan-v0.1.1-win64.zip` 并解压（无需安装 Node.js）。
+1. 到仓库 **Releases** 下载 `tiyan-v0.1.2-win64.zip` 并解压（无需安装 Node.js）。
 2. 双击 `启动题砚.vbs`，浏览器会自动打开 <http://127.0.0.1:3099/>。
 3. 首页点「一键载入示范题册（12 题）」即可立刻体验；要导入自己的题库点「导入题库」。
 4. 停止服务：双击 `停止题砚.cmd`。
@@ -133,15 +133,22 @@ tiyan/
 npm ci
 npm run build      # shared -> web -> server
 npm test           # shared / server / web 全部测试
-npm run release:win  # 生成 release/tiyan-v0.1.1-win64(.zip)（需 Windows 与 runtime/node.exe）
+npm run release:win  # 生成 release/tiyan-v0.1.2-win64(.zip)（需 Windows 与 runtime/node.exe）
 ```
 
 - `npm run release:win` 会把构建产物、服务端生产依赖闭包、Node 24 运行时与启动脚本打进便携版；**不会包含 `data/`、`run/`、源码、测试、日志**。
 - 不需要打包时可直接删除 `release/`（已加入 `.gitignore`）。
 
-## 版本状态（v0.1.1）
+## 版本状态（v0.1.2）
 
-首个公开版本已重点加固以下可靠性问题：
+v0.1.2 在 v0.1.1 基础上重点加固了运行生命周期、输入校验、资源上限与 AI 流式稳定性：
+
+- **优雅关闭与 WAL 收敛**：服务端监听 `SIGINT` / `SIGTERM`（及守护进程 `stdin EOF`），退出前执行 `PRAGMA wal_checkpoint(TRUNCATE)` 并安全关闭 SQLite；`guardian.mjs` 支持 `PORT`、按端口与目录哈希隔离命名管道、5 MB 日志轮转并通过 `STOP` 指令触发优雅停止，`stop.ps1` 改为不区分大小写匹配并先优雅停止再超时强杀。
+- **后台任务与 API 健壮性**：修复 `generate` / `imports` 终态 SSE 连接挂死、`generate-worker` 中 `runningKeys` 异常未释放、`imports` 启动任务校验与未捕获 rejection；新增全局 `app.onError`、静态路由 `\0`/`URIError` 防护、正整数 ID 校验与 `ShuaQuestionJsonSchema` / `http(s)` URL / 冲突裁决 / 未交卷自评校验；`extractTextPdf` 的 `doc.destroy()` 放入 `finally`。
+- **上传与 ZIP 防护及图片一致性**：加入上传大小上限（单图 20 MB、文档与题库包 100 MB、整站备份 500 MB）、流式解压防 ZIP 炸弹（≤ 10,000 条目、单条 ≤ 200 MB）、图片文件头魔数校验；备份恢复先校验清单与数据结构、图片先暂存后落位；GC 与备份同步识别正文/材料/解析中的 `[[IMG:...]]`，仅立即回收被删题目/题库自身图片，其余未引用新图保留 10 分钟宽限期；归档与导入统一抽离 `[[IMG:...]]` 避免界面露出占位符。
+- **LLM 超时与流式可靠性**：`listModels` / 余额查询加 15 秒超时；`chatStream` / `responsesStream` 串行 `await` 异步 `onDelta`；`chat_completions` 流式补齐 `stream_options` 等 HTTP 400 参数降级重试；深度解题失败时中止并行辅部请求；追问历史发给模型时限制为最近 20 条 / 24,000 字符（本地 DB 仍完整保留）。
+
+v0.1.1 已包含的基础可靠性特性：
 
 - 模拟考答案 / 计时 / 题号自动保存草稿，刷新与重进可恢复；交卷始终二次确认；题库详情与首页可继续未交卷考试并查看历史记录。
 - 本地服务边界加固：服务端默认仅绑定 `127.0.0.1`，并校验 `Host` / `Origin` / `Sec-Fetch-Site` 与写请求内容类型，阻断 DNS rebinding 与跨站 CSRF（`/api/backup/restore`、模型配置等写接口不再可被外部网页调用）；显式 `HOST=0.0.0.0` 才开放局域网。
